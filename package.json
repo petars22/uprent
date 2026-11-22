@@ -1,0 +1,46 @@
+{
+  "name": "up-rent-planner",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": "^22.18 || ^24.11 || ^26.0"
+  },
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "postinstall": "npm run db:generate",
+    "db:up": "docker compose up -d --wait postgres",
+    "db:generate": "npm run generate -w @up-rent/database",
+    "db:migrate": "npm run migrate -w @up-rent/database",
+    "db:seed": "npm run seed -w @up-rent/database",
+    "db:seed:admin": "npm run seed:admin -w @up-rent/database",
+    "dev": "concurrently -k -n api,web \"npm run dev -w @up-rent/api\" \"npm run dev -w @up-rent/web\"",
+    "test": "vitest run",
+    "typecheck": "npm run typecheck --workspaces",
+    "lint": "eslint .",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "build": "npm run build -w @up-rent/api && npm run build -w @up-rent/web"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@types/node": "^24.0.0",
+    "concurrently": "^10.0.7",
+    "effect": "3.22.5",
+    "eslint": "^10.15.0",
+    "eslint-plugin-react-hooks": "^7.1.1",
+    "prettier": "^3.10.1",
+    "tsx": "^4.23.15",
+    "typescript": "~6.0.0",
+    "typescript-eslint": "^8.73.0",
+    "vitest": "^5.1.1"
+  },
+  "overrides": {
+    "@prisma/config": {
+      "effect": "3.22.5"
+    }
+  }
+}

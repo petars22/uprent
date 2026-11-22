@@ -1,0 +1,169 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum RunStatus {
+  COMPLETE
+  PARTIAL
+}
+
+enum ActionType {
+  PICKUP
+  DELIVERY
+}
+
+enum UnassignedReason {
+  VEHICLE_CAPACITY
+  DRIVING_LIMIT
+  NO_FEASIBLE_INSERTION
+}
+
+model User {
+  id           String        @id @default(uuid()) @db.Uuid
+  username     String        @unique
+  passwordHash String
+  createdAt    DateTime      @default(now()) @db.Timestamptz(3)
+  sessions     AuthSession[]
+}
+
+model AuthSession {
+  id                    String   @id @default(uuid()) @db.Uuid
+  userId                String   @db.Uuid
+  accessTokenHash       String   @unique
+  refreshTokenHash      String   @unique
+  previousRefreshHash   String?
+  accessExpiresAt       DateTime @db.Timestamptz(3)
+  refreshExpiresAt      DateTime @db.Timestamptz(3)
+  createdAt             DateTime @default(now()) @db.Timestamptz(3)
+  user                  User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, refreshExpiresAt])
+  @@index([previousRefreshHash])
+}
+
+model Vehicle {
+  id              String         @id @default(uuid()) @db.Uuid
+  code            String         @unique
+  name            String
+  maxPayloadKg    Int
+  maxMachineCount Int
+  routes          PlannedRoute[]
+}
+
+model Machine {
+  id       String           @id @default(uuid()) @db.Uuid
+  code     String           @unique
+  weightKg Int
+  orders   TransportOrder[]
+}
+
+model Location {
+  id           String           @id @default(uuid()) @db.Uuid
+  code         String           @unique
+  name         String
+  xKm          Float
+  yKm          Float
+  isBase       Boolean          @default(false)
+  pickupOrders TransportOrder[] @relation("PickupLocation")
+  deliveries   TransportOrder[] @relation("DeliveryLocation")
+  stops        RouteStop[]
+}
+
+model TransportOrder {
+  id                 String            @id @default(uuid()) @db.Uuid
+  code               String            @unique @default(dbgenerated("('N'::text || (nextval('\"TransportOrder_code_seq\"'::regclass))::text)"))
+  machineId          String            @db.Uuid
+  pickupLocationId   String            @db.Uuid
+  deliveryLocationId String            @db.Uuid
+  machine            Machine           @relation(fields: [machineId], references: [id], onDelete: Restrict)
+  pickupLocation     Location          @relation("PickupLocation", fields: [pickupLocationId], references: [id], onDelete: Restrict)
+  deliveryLocation   Location          @relation("DeliveryLocation", fields: [deliveryLocationId], references: [id], onDelete: Restrict)
+  actions            RouteStopAction[]
+  unassignedRuns     UnassignedOrder[]
+
+  @@index([machineId])
+  @@index([pickupLocationId])
+  @@index([deliveryLocationId])
+}
+
+model OptimizationRun {
+  id                  String            @id @default(uuid()) @db.Uuid
+  createdAt           DateTime          @default(now()) @db.Timestamptz(3)
+  algorithm           String
+  status              RunStatus
+  totalDistanceTenths Int
+  completedOrderCount Int
+  inputOrderCount     Int
+  inputSnapshot       Json
+  settings            Json
+  diagnostics         Json
+  routes              PlannedRoute[]
+  unassignedOrders    UnassignedOrder[]
+
+  @@index([createdAt, id])
+}
+
+model PlannedRoute {
+  id                  String          @id @default(uuid()) @db.Uuid
+  optimizationRunId   String          @db.Uuid
+  vehicleId           String          @db.Uuid
+  totalDistanceTenths Int
+  drivingMinutes      Float
+  serviceMinutes      Float
+  completedOrderCount Int
+  run                 OptimizationRun @relation(fields: [optimizationRunId], references: [id], onDelete: Cascade)
+  vehicle             Vehicle         @relation(fields: [vehicleId], references: [id], onDelete: Restrict)
+  stops               RouteStop[]
+
+  @@unique([optimizationRunId, vehicleId])
+  @@index([vehicleId])
+}
+
+model RouteStop {
+  id                         String            @id @default(uuid()) @db.Uuid
+  plannedRouteId             String            @db.Uuid
+  sequence                   Int
+  locationId                 String            @db.Uuid
+  distanceFromPreviousTenths Int
+  cumulativeDistanceTenths   Int
+  arrivalMinutes             Float
+  departureMinutes           Float
+  route                      PlannedRoute      @relation(fields: [plannedRouteId], references: [id], onDelete: Cascade)
+  location                   Location          @relation(fields: [locationId], references: [id], onDelete: Restrict)
+  actions                    RouteStopAction[]
+
+  @@unique([plannedRouteId, sequence])
+  @@index([locationId])
+}
+
+model RouteStopAction {
+  id               String         @id @default(uuid()) @db.Uuid
+  routeStopId      String         @db.Uuid
+  sequence         Int
+  transportOrderId String         @db.Uuid
+  actionType       ActionType
+  loadKgAfter      Int
+  machineCountAfter Int
+  stop             RouteStop      @relation(fields: [routeStopId], references: [id], onDelete: Cascade)
+  order            TransportOrder @relation(fields: [transportOrderId], references: [id], onDelete: Restrict)
+
+  @@unique([routeStopId, sequence])
+  @@index([transportOrderId])
+}
+
+model UnassignedOrder {
+  optimizationRunId String           @db.Uuid
+  transportOrderId  String           @db.Uuid
+  reasonCode        UnassignedReason
+  explanation       String
+  run               OptimizationRun  @relation(fields: [optimizationRunId], references: [id], onDelete: Cascade)
+  order             TransportOrder   @relation(fields: [transportOrderId], references: [id], onDelete: Restrict)
+
+  @@id([optimizationRunId, transportOrderId])
+  @@index([transportOrderId])
+}

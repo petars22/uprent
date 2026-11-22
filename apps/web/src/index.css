@@ -1,0 +1,42 @@
+@import "tailwindcss";
+
+@theme inline {
+  --font-sans: "Inter", "Segoe UI", system-ui, sans-serif;
+  --color-background: #f3f6fb;
+  --color-foreground: #15253c;
+  --color-card: #ffffff;
+  --color-card-foreground: #15253c;
+  --color-popover: #ffffff;
+  --color-popover-foreground: #15253c;
+  --color-primary: #2154ce;
+  --color-primary-foreground: #ffffff;
+  --color-secondary: #ebf1fc;
+  --color-secondary-foreground: #163a88;
+  --color-muted: #edf2f8;
+  --color-muted-foreground: #52647b;
+  --color-accent: #e8effc;
+  --color-accent-foreground: #193d8e;
+  --color-destructive: #b42318;
+  --color-border: #dbe4ef;
+  --color-input: #cbd8e8;
+  --color-ring: #3b6ee2;
+  --color-sidebar-panel: #101d32;
+  --color-sidebar-active: #253958;
+  --color-truck-a: #2154ce;
+  --color-truck-b: #0b7667;
+  --radius-lg: 0.85rem;
+  --radius-md: 0.6rem;
+  --radius-sm: 0.4rem;
+}
+
+@layer base {
+  * {
+    @apply border-border;
+  }
+  body {
+    @apply m-0 min-w-80 bg-background font-sans text-foreground antialiased;
+  }
+  svg text {
+    font-family: var(--font-sans);
+  }
+}
