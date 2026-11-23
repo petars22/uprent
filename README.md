@@ -19,7 +19,9 @@ Pretraga ima ograničen broj pokušaja. Algoritam vraća najbolje pronađeno rje
 
 ## Kako pokrenuti aplikaciju
 
-Potreban je Node.js s npm-om (22.18+, 24.11+ ili 26+ unutar tih glavnih verzija) i pokrenut PostgreSQL s bazom za aplikaciju. Naredbe pokreni iz korijena projekta. Na macOS-u i Linuxu koristi `npm` umjesto `npm.cmd`.
+Za pokretanje koristi **Node.js 24.13.0** s npm-om i pokrenut PostgreSQL s bazom za aplikaciju. Projekt u `package.json` podržava Node.js **22.18+**, **24.11+** ili **26.0+** unutar tih glavnih verzija. Trenutačnu verziju provjeri naredbom `node --version`.
+
+Naredba `npm.cmd ci` instalira **React 19.3.1**, **React DOM 19.3.1**, **Vite 8.3.8** i ostale ovisnosti iz `package-lock.json`. Naredbe pokreni iz korijena projekta. Na macOS-u i Linuxu koristi `npm` umjesto `npm.cmd`.
 
 ### Prvo pokretanje
 
@@ -99,6 +101,8 @@ U novoj bazi s početnim podacima odabir svih naloga i kamiona uz zadane postavk
 Ponovno učitavanje vraća početne zapise prema njihovim oznakama, uključujući oznaku baze. PostgreSQL dodjeljuje nove oznake naloga nakon postojećih. Dodatni zapisi u katalogu, korisnički računi i spremljeni planovi ostaju sačuvani. Nova baza kreće s praznom poviješću optimizacija, a lokalni demo račun dodaje se zasebnom naredbom.
 
 ## Struktura projekta
+
+Ovo je **monorepo** s npm radnim prostorima (`workspaces`). Sučelje i API imaju zasebne pakete pod `apps/`, a zajednički tipovi, optimizator i pristup bazi nalaze se pod `packages/`. Zajednički repozitorij i lockfile omogućuju instalaciju iz korijena i usklađene izmjene, primjerice kad isti tip naloga koriste i sučelje i API.
 
 | Mapa                 | Namjena                                                                                  |
 | -------------------- | ---------------------------------------------------------------------------------------- |
