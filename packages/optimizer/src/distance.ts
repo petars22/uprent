@@ -1,10 +1,6 @@
-import type { DrivingRules, Location } from "@up-rent/shared";
+import type { DrivingRules } from "@up-rent/shared";
 
-type Coordinates = Pick<Location, "xKm" | "yKm">;
-
-export function distanceTenths(from: Coordinates, to: Coordinates): number {
-  return Math.round(Math.hypot(to.xKm - from.xKm, to.yKm - from.yKm) * 10);
-}
+export { distanceTenths } from "@up-rent/shared";
 
 export function drivingMinutes(distance: number, rules: DrivingRules): number {
   return (distance * 6) / rules.averageSpeedKmh;

@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type {
   AuthUser,
+  NewOrder,
   PlanningInput,
   RunSummary,
   SavedRun,
@@ -10,6 +11,7 @@ import { validateSolution } from "@up-rent/optimizer";
 import request, { type Response } from "supertest";
 import { describe, expect, it } from "vitest";
 import { createApp } from "./app.js";
+import { ApiError } from "./middleware/errors.js";
 import type { AuthRepository, SessionTokens } from "./repositories/auth.js";
 import type { PlanningRepository } from "./repositories/planning.js";
 
@@ -24,29 +26,76 @@ const testPassword = "a long test password";
 
 function testHarness(input: PlanningInput = structuredClone(demoInput)) {
   const runs = new Map<string, SavedRun>();
+  let nextOrder = input.orders.length + 1;
+  function findIndex<T extends { code: string }>(records: T[], code: string) {
+    const index = records.findIndex((record) => record.code === code);
+    if (index < 0) throw new ApiError(404, "NOT_FOUND", "Zapis nije pronađen.");
+    return index;
+  }
+  function saveRecord<T extends { code: string }>(
+    records: T[],
+    record: T,
+    code?: string,
+  ) {
+    if (code === undefined) records.push(record);
+    else records[findIndex(records, code)] = record;
+    return record;
+  }
+  function saveOrder(selection: NewOrder, code?: string) {
+    const machine = input.machines.find(
+      ({ code }) => code === selection.machineCode,
+    );
+    const pickupLocation = input.locations.find(
+      ({ code }) => code === selection.pickupLocationCode,
+    );
+    const deliveryLocation = input.locations.find(
+      ({ code }) => code === selection.deliveryLocationCode,
+    );
+    if (!machine || !pickupLocation || !deliveryLocation) return null;
+    const order = saveRecord(
+      input.orders,
+      { code: code ?? `N${nextOrder++}`, ...selection },
+      code,
+    );
+    return { ...order, machine, pickupLocation, deliveryLocation };
+  }
   const repository: PlanningRepository = {
     async readCatalog() {
       return { input, references: { vehicles: {}, locations: {}, orders: {} } };
     },
     async createOrder(selection) {
-      const machine = input.machines.find(
-        ({ code }) => code === selection.machineCode,
-      );
-      const pickupLocation = input.locations.find(
-        ({ code }) => code === selection.pickupLocationCode,
-      );
-      const deliveryLocation = input.locations.find(
-        ({ code }) => code === selection.deliveryLocationCode,
-      );
-      if (!machine || !pickupLocation || !deliveryLocation) return null;
-      const order = { code: `N${input.orders.length + 1}`, ...selection };
-      input.orders.push(order);
-      return { ...order, machine, pickupLocation, deliveryLocation };
+      return saveOrder(selection);
     },
-    async saveRun(catalog, result) {
+    async updateOrder(code, selection) {
+      return saveOrder(selection, code);
+    },
+    async deleteOrder(code) {
+      input.orders.splice(findIndex(input.orders, code), 1);
+    },
+    async saveVehicle(record, code) {
+      return saveRecord(input.vehicles, record, code);
+    },
+    async deleteVehicle(code) {
+      input.vehicles.splice(findIndex(input.vehicles, code), 1);
+    },
+    async saveMachine(record, code) {
+      return saveRecord(input.machines, record, code);
+    },
+    async deleteMachine(code) {
+      input.machines.splice(findIndex(input.machines, code), 1);
+    },
+    async saveLocation(record, code) {
+      return saveRecord(input.locations, record, code);
+    },
+    async deleteLocation(code) {
+      input.locations.splice(findIndex(input.locations, code), 1);
+    },
+    async saveRun(catalog, result, { name, plannedStartAt }) {
       const run = structuredClone({
         ...result,
         id: randomUUID(),
+        name: name ?? null,
+        plannedStartAt,
         createdAt: new Date().toISOString(),
         input: catalog.input,
       });
@@ -56,6 +105,8 @@ function testHarness(input: PlanningInput = structuredClone(demoInput)) {
     async listRuns() {
       return [...runs.values()].map((run): RunSummary => ({
         id: run.id,
+        name: run.name,
+        plannedStartAt: run.plannedStartAt,
         algorithm: run.algorithm,
         createdAt: run.createdAt,
         totalDistanceKm: run.totalDistanceKm,
@@ -66,6 +117,9 @@ function testHarness(input: PlanningInput = structuredClone(demoInput)) {
     },
     async getRun(id) {
       return runs.get(id) ?? null;
+    },
+    async deleteRun(id) {
+      return runs.delete(id);
     },
   };
   const user = { id: randomUUID(), username: "fixture" };
@@ -206,6 +260,143 @@ describe("planning API", () => {
     expect(history.body.data[0]).not.toHaveProperty("routes");
   });
 
+  it("optimizes only selected orders and saves that selection in the snapshot", async () => {
+    const api = setup();
+    await api
+      .post("/api/optimization-runs")
+      .send({ orderCodes: [] })
+      .expect(400);
+    const missing = await api
+      .post("/api/optimization-runs")
+      .send({ orderCodes: ["N01", "N999"] })
+      .expect(422);
+    expect(missing.body.error.code).toBe("INVALID_REFERENCE");
+    await api.get("/api/optimization-runs").expect(200, { data: [] });
+
+    const selected = ["N01", "N03"];
+    const { body } = await api
+      .post("/api/optimization-runs")
+      .send({ orderCodes: selected })
+      .expect(201);
+    expect(body.data).toMatchObject({
+      inputOrderCount: 2,
+      completedOrderCount: 2,
+      unassignedOrders: [],
+    });
+    expect(
+      body.data.input.orders.map(({ code }: { code: string }) => code),
+    ).toEqual(selected);
+    expect(body.data.settings).not.toHaveProperty("orderCodes");
+    await api.get(`/api/optimization-runs/${body.data.id}`).expect(200, body);
+    expect((await api.get("/api/orders").expect(200)).body.data).toHaveLength(
+      10,
+    );
+  });
+
+  it("keeps optimization previews private and saves an exact result only on request", async () => {
+    const { app } = testHarness();
+    const api = request
+      .agent(app)
+      .set({ ...secure, Cookie: `${accessCookie}=${testToken}` });
+    const selection = {
+      orderCodes: ["N01", "N03"],
+      vehicleCodes: ["B"],
+      plannedStartAt: "2026-11-23T08:30:00+01:00",
+      maxIterations: 0,
+    };
+    await api
+      .post("/api/optimization-previews")
+      .send({ vehicleCodes: [] })
+      .expect(400);
+    const unknownVehicle = await api
+      .post("/api/optimization-previews")
+      .send({ vehicleCodes: ["B", "Z"] })
+      .expect(422);
+    expect(unknownVehicle.body.error.code).toBe("INVALID_VEHICLE_REFERENCE");
+    const first = (
+      await api.post("/api/optimization-previews").send(selection).expect(201)
+    ).body.data;
+    const preview = (
+      await api.post("/api/optimization-previews").send(selection).expect(201)
+    ).body.data;
+    expect(preview.id).not.toBe(first.id);
+    expect(preview.routes).toEqual(first.routes);
+    expect(
+      preview.input.vehicles.map(({ code }: { code: string }) => code),
+    ).toEqual(["B"]);
+    expect(
+      preview.routes.map(
+        ({ vehicleCode }: { vehicleCode: string }) => vehicleCode,
+      ),
+    ).toEqual(["B"]);
+    expect(preview.name).toBeNull();
+    expect(preview.plannedStartAt).toBe("2026-11-23T07:30:00.000Z");
+    const path = `/api/optimization-previews/${preview.id}`;
+    await api.get(path).expect(200, { data: preview });
+    await api.get("/api/optimization-runs").expect(200, { data: [] });
+
+    const registration = await request(app)
+      .post("/api/auth/register")
+      .set(secure)
+      .send({ username: "another_user", password: testPassword })
+      .expect(201);
+    const other = request
+      .agent(app)
+      .set({ ...secure, Cookie: cookies(registration).join("; ") });
+    await other.get(path).expect(404);
+    await other
+      .post(`${path}/save`)
+      .send({ name: "Not my preview" })
+      .expect(404);
+    await api.post(`${path}/save`).send({ name: " " }).expect(400);
+    await api
+      .post(`${path}/save`)
+      .send({ name: "x".repeat(121) })
+      .expect(400);
+
+    const [firstSave, secondSave] = await Promise.all([
+      api
+        .post(`${path}/save`)
+        .send({ name: " Morning deliveries " })
+        .expect(201),
+      api
+        .post(`${path}/save`)
+        .send({ name: " Morning deliveries " })
+        .expect(201),
+    ]);
+    expect(firstSave.body).toEqual(secondSave.body);
+    expect(firstSave.body.data).toMatchObject({
+      input: preview.input,
+      settings: preview.settings,
+      routes: preview.routes,
+      name: "Morning deliveries",
+      plannedStartAt: preview.plannedStartAt,
+    });
+    await api
+      .get(`/api/optimization-runs/${firstSave.body.data.id}`)
+      .expect(200, firstSave.body);
+    const history = await api.get("/api/optimization-runs").expect(200);
+    expect(history.body.data).toHaveLength(1);
+    expect(history.body.data[0].name).toBe("Morning deliveries");
+  });
+
+  it("deletes a saved optimization by ID and leaves other runs intact", async () => {
+    const api = setup();
+    const created = await api.post("/api/optimization-runs").expect(201);
+    const retained = await api.post("/api/optimization-runs").expect(201);
+    const path = `/api/optimization-runs/${created.body.data.id}`;
+
+    await api.delete("/api/optimization-runs/invalid").expect(400);
+    await api.delete(path).expect(200, { data: null });
+    await api.get(path).expect(404);
+    const missing = await api.delete(path).expect(404);
+    expect(missing.body.error.code).toBe("RUN_NOT_FOUND");
+    const history = await api.get("/api/optimization-runs").expect(200);
+    expect(history.body.data.map(({ id }: RunSummary) => id)).toEqual([
+      retained.body.data.id,
+    ]);
+  });
+
   it("creates a transport order and includes it in subsequent planning snapshots", async () => {
     const api = setup();
     const selection = {
@@ -235,7 +426,7 @@ describe("planning API", () => {
     );
   });
 
-  it("rejects omitted or unknown selections without adding an order", async () => {
+  it("rejects omitted, duplicate, or unknown selections without adding an order", async () => {
     const api = setup();
     const selection = {
       machineCode: "M01",
@@ -243,6 +434,13 @@ describe("planning API", () => {
       deliveryLocationCode: "L0",
     };
     await api.post("/api/orders").send({ machineCode: "M01" }).expect(400);
+    await api
+      .post("/api/orders")
+      .send({
+        ...selection,
+        deliveryLocationCode: selection.pickupLocationCode,
+      })
+      .expect(400);
     for (const unknown of [
       { machineCode: "M999" },
       { pickupLocationCode: "L999" },
@@ -257,6 +455,92 @@ describe("planning API", () => {
     expect((await api.get("/api/orders").expect(200)).body.data).toHaveLength(
       10,
     );
+  });
+
+  it("creates, reads, updates, and deletes catalog records", async () => {
+    const api = setup();
+    const machine = { code: "M99", weightKg: 900 };
+    const location = {
+      code: "L99",
+      name: "Nova lokacija",
+      xKm: -12,
+      yKm: 14.5,
+      isBase: false,
+    };
+    await api
+      .post("/api/machines")
+      .send(machine)
+      .expect(201, { data: machine });
+    await api
+      .post("/api/locations")
+      .send(location)
+      .expect(201, { data: location });
+    const selection = {
+      machineCode: machine.code,
+      pickupLocationCode: location.code,
+      deliveryLocationCode: "L0",
+    };
+    const created = await api.post("/api/orders").send(selection).expect(201);
+    const orderPath = `/api/orders/${created.body.data.code}`;
+    await api.get(orderPath).expect(200, created.body);
+    await api
+      .put("/api/machines/M99")
+      .send({ ...machine, weightKg: 1000 })
+      .expect(200);
+    await api
+      .put("/api/locations/L99")
+      .send({ ...location, yKm: 20 })
+      .expect(200);
+    const edited = await api
+      .put(orderPath)
+      .send({ ...selection, deliveryLocationCode: "L1" })
+      .expect(200);
+    expect(edited.body.data).toMatchObject({
+      deliveryLocationCode: "L1",
+      machine: { weightKg: 1000 },
+      pickupLocation: { yKm: 20 },
+    });
+    await api.delete(orderPath).expect(200, { data: null });
+    await api.delete("/api/machines/M99").expect(200, { data: null });
+    await api.delete("/api/locations/L99").expect(200, { data: null });
+    await api.get(orderPath).expect(404);
+    await api.get("/api/machines/M99").expect(404);
+    await api.get("/api/locations/L99").expect(404);
+  });
+
+  it("manages vehicles and preserves their details in saved plans", async () => {
+    const input = structuredClone(demoInput);
+    input.vehicles = [];
+    const api = setup(input);
+    const vehicle = {
+      code: "V99",
+      name: "Novo vozilo",
+      maxPayloadKg: 8000,
+      maxMachineCount: 2,
+    };
+    await api
+      .post("/api/vehicles")
+      .send({ ...vehicle, maxMachineCount: 0 })
+      .expect(400);
+    await api
+      .post("/api/vehicles")
+      .send(vehicle)
+      .expect(201, { data: vehicle });
+    await api.get("/api/vehicles/V99").expect(200, { data: vehicle });
+    const edited = { ...vehicle, code: "V100", maxPayloadKg: 9500 };
+    await api
+      .put("/api/vehicles/V99")
+      .send(edited)
+      .expect(200, { data: edited });
+    await api.get("/api/vehicles/V99").expect(404);
+    const plan = await api.post("/api/optimization-runs").expect(201);
+    expect(plan.body.data.input.vehicles).toEqual([edited]);
+    await api.delete("/api/vehicles/V100").expect(200, { data: null });
+    await api.get("/api/vehicles").expect(200, { data: [] });
+    await api.post("/api/optimization-runs").expect(422);
+    await api
+      .get(`/api/optimization-runs/${plan.body.data.id}`)
+      .expect(200, plan.body);
   });
 
   it("returns partial coverage and preserves the reason for an overweight order", async () => {

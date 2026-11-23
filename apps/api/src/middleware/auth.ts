@@ -78,8 +78,9 @@ export function secureRequests(
 }
 
 export function requireAuth(service: AuthService): RequestHandler {
-  return async (request, _response, next) => {
-    await service.requireUser(readCookie(request, ACCESS));
+  return async (request, response, next) => {
+    const user = await service.requireUser(readCookie(request, ACCESS));
+    response.locals.userId = user.id;
     next();
   };
 }

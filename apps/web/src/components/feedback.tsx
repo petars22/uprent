@@ -1,19 +1,17 @@
-import { CircleAlert, LoaderCircle } from "lucide-react";
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
-import { Button } from "@/components/ui/button";
+import { errorMessage } from "@/api/errors";
+import { Alert, Button, Empty, Spin } from "antd";
+import type { ReactNode } from "react";
+import { useTranslation } from "react-i18next";
 
-export function Loading({
-  label = "Učitavanje podataka…",
-}: {
-  label?: string;
-}) {
+export function Loading({ label }: { label?: string }) {
+  const { t } = useTranslation();
   return (
     <div
       role="status"
       className="flex items-center gap-3 rounded-xl border bg-card p-6 text-sm text-muted-foreground"
     >
-      <LoaderCircle aria-hidden className="size-5 animate-spin text-primary" />
-      {label}
+      <Spin size="small" aria-hidden />
+      {label ?? t("loading")}
     </div>
   );
 }
@@ -25,31 +23,24 @@ export function ErrorNotice({
   error: Error;
   retry?: () => void;
 }) {
+  const { t } = useTranslation();
   return (
-    <Alert variant="destructive">
-      <CircleAlert aria-hidden />
-      <AlertTitle>Došlo je do pogreške</AlertTitle>
-      <AlertDescription>
-        {error.message}
-        {retry && (
-          <Button
-            className="mt-3 w-fit"
-            size="sm"
-            variant="outline"
-            onClick={retry}
-          >
-            Pokušaj ponovno
+    <Alert
+      type="error"
+      showIcon
+      title={t("error")}
+      description={errorMessage(error)}
+      action={
+        retry && (
+          <Button size="small" onClick={retry}>
+            {t("retry")}
           </Button>
-        )}
-      </AlertDescription>
-    </Alert>
+        )
+      }
+    />
   );
 }
 
-export function EmptyState({ children }: { children: React.ReactNode }) {
-  return (
-    <p className="px-5 py-10 text-center text-sm text-muted-foreground">
-      {children}
-    </p>
-  );
+export function EmptyState({ children }: { children: ReactNode }) {
+  return <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={children} />;
 }

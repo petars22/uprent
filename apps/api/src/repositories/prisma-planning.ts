@@ -5,11 +5,13 @@ import {
   machineSchema,
   vehicleSchema,
   type Diagnostics,
+  type NewOrder,
   type OptimizationResult,
   type OptimizationSettings,
   type RunSummary,
   type SavedRun,
 } from "@up-rent/shared";
+import { ApiError } from "../middleware/errors.js";
 import type { CatalogSnapshot, PlanningRepository } from "./planning.js";
 
 const runInclude = {
@@ -32,6 +34,8 @@ function summary(
   run: Pick<
     RunRecord,
     | "id"
+    | "name"
+    | "plannedStartAt"
     | "createdAt"
     | "algorithm"
     | "status"
@@ -42,6 +46,8 @@ function summary(
 ): RunSummary {
   return {
     id: run.id,
+    name: run.name,
+    plannedStartAt: run.plannedStartAt?.toISOString() ?? null,
     createdAt: run.createdAt.toISOString(),
     algorithm: run.algorithm,
     status: run.status,
@@ -117,9 +123,100 @@ function detail(run: RunRecord): SavedRun {
   };
 }
 
+function baseRequired() {
+  return new ApiError(
+    409,
+    "BASE_REQUIRED",
+    "Najprije označite drugu lokaciju kao bazu.",
+  );
+}
+
+async function writeCatalog<T>(write: () => Promise<T>): Promise<T> {
+  try {
+    return await write();
+  } catch (error) {
+    if (error instanceof Prisma.PrismaClientKnownRequestError) {
+      switch (error.code) {
+        case "P2002":
+          throw new ApiError(409, "DUPLICATE_CODE", "Ta oznaka već postoji.");
+        case "P2003":
+          throw new ApiError(
+            409,
+            "IN_USE",
+            "Zapis se koristi u transportnom nalogu.",
+          );
+        case "P2025":
+          throw new ApiError(404, "NOT_FOUND", "Zapis nije pronađen.");
+        case "P2034":
+          throw new ApiError(
+            409,
+            "CONCURRENT_CHANGE",
+            "Podaci su se promijenili. Pokušajte ponovno.",
+          );
+      }
+    }
+    throw error;
+  }
+}
+
 export function prismaPlanningRepository(
   database: PrismaClient,
 ): PlanningRepository {
+  const serializable = {
+    isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
+  };
+  async function saveOrder(selection: NewOrder, code?: string) {
+    return writeCatalog(async () => {
+      try {
+        return await database.$transaction(async (tx) => {
+          const machine = await tx.machine.findUnique({
+            where: { code: selection.machineCode },
+          });
+          const locations = await tx.location.findMany({
+            where: {
+              code: {
+                in: [
+                  selection.pickupLocationCode,
+                  selection.deliveryLocationCode,
+                ],
+              },
+            },
+          });
+          const pickup = locations.find(
+            (location) => location.code === selection.pickupLocationCode,
+          );
+          const delivery = locations.find(
+            (location) => location.code === selection.deliveryLocationCode,
+          );
+          if (!machine || !pickup || !delivery) return null;
+          const data = {
+            machineId: machine.id,
+            pickupLocationId: pickup.id,
+            deliveryLocationId: delivery.id,
+          };
+          const order =
+            code === undefined
+              ? await tx.transportOrder.create({ data })
+              : await tx.transportOrder.update({ where: { code }, data });
+          return {
+            ...selection,
+            code: order.code,
+            machine: machineSchema.parse(machine),
+            pickupLocation: locationSchema.parse(pickup),
+            deliveryLocation: locationSchema.parse(delivery),
+          };
+        });
+      } catch (error) {
+        if (
+          error instanceof Prisma.PrismaClientKnownRequestError &&
+          error.code === "P2003"
+        )
+          return null;
+        throw error;
+      }
+    });
+  }
+
   return {
     async readCatalog() {
       const { vehicles, machines, locations, orders } =
@@ -174,60 +271,69 @@ export function prismaPlanningRepository(
       };
     },
 
-    async createOrder(selection) {
-      try {
-        return await database.$transaction(async (tx) => {
-          const machine = await tx.machine.findUnique({
-            where: { code: selection.machineCode },
-          });
-          const locations = await tx.location.findMany({
-            where: {
-              code: {
-                in: [
-                  selection.pickupLocationCode,
-                  selection.deliveryLocationCode,
-                ],
-              },
-            },
-          });
-          const pickup = locations.find(
-            ({ code }) => code === selection.pickupLocationCode,
-          );
-          const delivery = locations.find(
-            ({ code }) => code === selection.deliveryLocationCode,
-          );
-          if (!machine || !pickup || !delivery) return null;
-
-          const order = await tx.transportOrder.create({
-            data: {
-              machineId: machine.id,
-              pickupLocationId: pickup.id,
-              deliveryLocationId: delivery.id,
-            },
-            select: { code: true },
-          });
-          return {
-            ...order,
-            ...selection,
-            machine: machineSchema.parse(machine),
-            pickupLocation: locationSchema.parse(pickup),
-            deliveryLocation: locationSchema.parse(delivery),
-          };
-        });
-      } catch (error) {
-        if (
-          error instanceof Prisma.PrismaClientKnownRequestError &&
-          error.code === "P2003"
-        ) {
-          return null;
-        }
-        throw error;
-      }
+    createOrder: (selection) => saveOrder(selection),
+    updateOrder: (code, selection) => saveOrder(selection, code),
+    async deleteOrder(code) {
+      await writeCatalog(() =>
+        database.transportOrder.delete({ where: { code } }),
+      );
+    },
+    async saveVehicle(data, code) {
+      const vehicle = await writeCatalog(() =>
+        code === undefined
+          ? database.vehicle.create({ data })
+          : database.vehicle.update({ where: { code }, data }),
+      );
+      return vehicleSchema.parse(vehicle);
+    },
+    async deleteVehicle(code) {
+      await writeCatalog(() => database.vehicle.delete({ where: { code } }));
+    },
+    async saveMachine(data, code) {
+      const machine = await writeCatalog(() =>
+        code === undefined
+          ? database.machine.create({ data })
+          : database.machine.update({ where: { code }, data }),
+      );
+      return machineSchema.parse(machine);
+    },
+    async deleteMachine(code) {
+      await writeCatalog(() => database.machine.delete({ where: { code } }));
+    },
+    async saveLocation(data, code) {
+      const location = await writeCatalog(() =>
+        database.$transaction(async (tx) => {
+          if (data.isBase) {
+            await tx.location.updateMany({
+              where: { isBase: true },
+              data: { isBase: false },
+            });
+          } else if (code !== undefined) {
+            const current = await tx.location.findUnique({ where: { code } });
+            if (current?.isBase) throw baseRequired();
+          }
+          return code === undefined
+            ? tx.location.create({ data })
+            : tx.location.update({ where: { code }, data });
+        }, serializable),
+      );
+      return locationSchema.parse(location);
+    },
+    async deleteLocation(code) {
+      await writeCatalog(() =>
+        database.$transaction(async (tx) => {
+          const location = await tx.location.findUnique({ where: { code } });
+          if (location?.isBase) throw baseRequired();
+          await tx.location.delete({ where: { code } });
+        }, serializable),
+      );
     },
 
-    async saveRun({ input, references }, result: OptimizationResult) {
+    async saveRun({ input, references }, result: OptimizationResult, metadata) {
       const run = await database.optimizationRun.create({
         data: {
+          name: metadata.name,
+          plannedStartAt: new Date(metadata.plannedStartAt),
           algorithm: result.algorithm,
           status: result.status,
           totalDistanceTenths: Math.round(result.totalDistanceKm * 10),
@@ -286,6 +392,8 @@ export function prismaPlanningRepository(
         orderBy: [{ createdAt: "desc" }, { id: "desc" }],
         select: {
           id: true,
+          name: true,
+          plannedStartAt: true,
           createdAt: true,
           algorithm: true,
           status: true,
@@ -303,6 +411,13 @@ export function prismaPlanningRepository(
         include: runInclude,
       });
       return run ? detail(run) : null;
+    },
+
+    async deleteRun(id) {
+      const { count } = await database.optimizationRun.deleteMany({
+        where: { id },
+      });
+      return count === 1;
     },
   };
 }

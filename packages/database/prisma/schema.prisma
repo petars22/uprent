@@ -52,7 +52,6 @@ model Vehicle {
   name            String
   maxPayloadKg    Int
   maxMachineCount Int
-  routes          PlannedRoute[]
 }
 
 model Machine {
@@ -71,7 +70,6 @@ model Location {
   isBase       Boolean          @default(false)
   pickupOrders TransportOrder[] @relation("PickupLocation")
   deliveries   TransportOrder[] @relation("DeliveryLocation")
-  stops        RouteStop[]
 }
 
 model TransportOrder {
@@ -83,8 +81,6 @@ model TransportOrder {
   machine            Machine           @relation(fields: [machineId], references: [id], onDelete: Restrict)
   pickupLocation     Location          @relation("PickupLocation", fields: [pickupLocationId], references: [id], onDelete: Restrict)
   deliveryLocation   Location          @relation("DeliveryLocation", fields: [deliveryLocationId], references: [id], onDelete: Restrict)
-  actions            RouteStopAction[]
-  unassignedRuns     UnassignedOrder[]
 
   @@index([machineId])
   @@index([pickupLocationId])
@@ -93,6 +89,8 @@ model TransportOrder {
 
 model OptimizationRun {
   id                  String            @id @default(uuid()) @db.Uuid
+  name                String?           @db.VarChar(120)
+  plannedStartAt      DateTime?         @db.Timestamptz(3)
   createdAt           DateTime          @default(now()) @db.Timestamptz(3)
   algorithm           String
   status              RunStatus
@@ -117,7 +115,6 @@ model PlannedRoute {
   serviceMinutes      Float
   completedOrderCount Int
   run                 OptimizationRun @relation(fields: [optimizationRunId], references: [id], onDelete: Cascade)
-  vehicle             Vehicle         @relation(fields: [vehicleId], references: [id], onDelete: Restrict)
   stops               RouteStop[]
 
   @@unique([optimizationRunId, vehicleId])
@@ -134,7 +131,6 @@ model RouteStop {
   arrivalMinutes             Float
   departureMinutes           Float
   route                      PlannedRoute      @relation(fields: [plannedRouteId], references: [id], onDelete: Cascade)
-  location                   Location          @relation(fields: [locationId], references: [id], onDelete: Restrict)
   actions                    RouteStopAction[]
 
   @@unique([plannedRouteId, sequence])
@@ -150,7 +146,6 @@ model RouteStopAction {
   loadKgAfter      Int
   machineCountAfter Int
   stop             RouteStop      @relation(fields: [routeStopId], references: [id], onDelete: Cascade)
-  order            TransportOrder @relation(fields: [transportOrderId], references: [id], onDelete: Restrict)
 
   @@unique([routeStopId, sequence])
   @@index([transportOrderId])
@@ -162,7 +157,6 @@ model UnassignedOrder {
   reasonCode        UnassignedReason
   explanation       String
   run               OptimizationRun  @relation(fields: [optimizationRunId], references: [id], onDelete: Cascade)
-  order             TransportOrder   @relation(fields: [transportOrderId], references: [id], onDelete: Restrict)
 
   @@id([optimizationRunId, transportOrderId])
   @@index([transportOrderId])

@@ -55,6 +55,44 @@ function validationCodes(
 }
 
 describe("route constraints", () => {
+  it("uses every available truck for a feasible split even when a single route is shorter", () => {
+    const input = small();
+    const [truckA, truckB] = demoInput.vehicles;
+    input.vehicles = [
+      truckA,
+      truckB,
+      { ...truckB, code: "C", name: "Kamion C" },
+    ];
+    input.orders.push({ ...input.orders[0], code: "N03" });
+    const settings = { starts: 1, maxIterations: 0 };
+    const result = optimize(input, settings);
+    const single = optimize(
+      { ...input, vehicles: [input.vehicles[1]] },
+      settings,
+    );
+    expect(result.completedOrderCount).toBe(3);
+    expect(
+      result.routes.map(({ completedOrderCount }) => completedOrderCount),
+    ).toEqual([1, 1, 1]);
+    expect(result.totalDistanceKm).toBeGreaterThan(single.totalDistanceKm);
+    expect(validateSolution(input, result).valid).toBe(true);
+  });
+
+  it("keeps a truck idle when its capacity rules out every order", () => {
+    const input = small({
+      vehicles: demoInput.vehicles,
+      machines: [
+        { code: "M01", weightKg: 4000 },
+        { code: "M02", weightKg: 5000 },
+      ],
+    });
+    const result = optimize(input);
+    expect(
+      result.routes.map(({ completedOrderCount }) => completedOrderCount),
+    ).toEqual([0, 2]);
+    expect(validateSolution(input, result).valid).toBe(true);
+  });
+
   it("rejects an overweight candidate and independently detects a payload violation", () => {
     const input = small();
     const context = createContext(input);

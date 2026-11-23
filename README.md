@@ -1,100 +1,185 @@
-# UP RENT Smart Logistics Planner
+# UP RENT planer logistike
 
-A local pickup-and-delivery planner for transporting machines with two trucks. It searches for the highest attainable order coverage within its search budget, then minimizes the sum of the two trucks' driven distances. The interface and API messages are in Croatian.
+Planer raspoređuje odabrane naloge za prijevoz strojeva na odabrane kamione i određuje redoslijed stajanja za svako vozilo.
 
-## Run locally
+- Dodaj, pregledaj, uredi i briši transportne naloge, strojeve, lokacije i vozila.
+- Odaberi naloge i kamione te pokreni planiranje odmah ili odaberi datum i vrijeme početka.
+- Pregledaj rute na interaktivnoj 2D karti sa zumiranjem, pomicanjem, prikazom udaljenosti i očekivanim završetkom svakog utovara i istovara.
+- Pregledaj ili ponovno izračunaj nespremljeni plan. Pri spremanju mu zadaj naziv, a spremljeni plan otvori ili obriši u povijesti.
+- Izvezi PDF iz nespremljenog pregleda, spremljenog rezultata ili povijesti. Izvještaj uključuje rute, predviđena vremena i razloge za nedodijeljene naloge.
+- Biraj između hrvatskog i engleskog jezika te svijetlog i tamnog prikaza. Aplikacija pamti je li bočna navigacija na računalu otvorena ili sažeta.
 
-Prerequisites are Node.js 22.18+, 24.11+, or 26+ on one of those release lines, npm, and a UTF-8 PostgreSQL database. Use a dedicated database for the application.
+## Kratak opis optimizacijske logike
+
+1. Algoritam iz koordinata računa euklidske udaljenosti i sastavlja nekoliko početnih rasporeda. Za svaki nalog traži izvediva mjesta za preuzimanje i isporuku u ruti istog kamiona. Prednost daje nalozima s manje izvedivih mogućnosti.
+2. Zatim pokušava poboljšati rasporede premještanjem i zamjenom naloga. Pri svakoj promjeni provjerava redoslijed preuzimanja i isporuke, nosivost, broj strojeva na vozilu i ograničenje od devet sati vožnje s povratkom u bazu.
+3. Među pronađenim planovima bira onaj s **najviše izvršenih naloga**. Ako ih je jednako, prednost imaju **više aktivnih kamiona**, a zatim **kraća ukupna udaljenost**.
+
+Pretraga ima ograničen broj pokušaja. Algoritam vraća najbolje pronađeno rješenje, neovisno provjerava njegovu izvedivost i navodi razloge za nedodijeljene naloge. [Detaljan opis optimizacije](#optimizacija)
+
+## Kako pokrenuti aplikaciju
+
+Potreban je Node.js s npm-om (22.18+, 24.11+ ili 26+ unutar tih glavnih verzija) i pokrenut PostgreSQL s bazom za aplikaciju. Naredbe pokreni iz korijena projekta. Na macOS-u i Linuxu koristi `npm` umjesto `npm.cmd`.
+
+### Prvo pokretanje
+
+1. U Windows PowerShellu pripremi `.env`.
+
+   ```powershell
+   if (-not (Test-Path .env)) { Copy-Item .env.example .env }
+   ```
+
+   Na macOS-u ili Linuxu koristi `[ -f .env ] || cp .env.example .env`.
+
+2. U `.env` postavi `DATABASE_URL` s korisničkim imenom, lozinkom i nazivom svoje PostgreSQL baze. Za lokalnu bazu primjer je `postgresql://KORISNIK:LOZINKA@localhost:5432/NAZIV_BAZE`. Posebne znakove u lozinci URL-kodiraj, primjerice `@` kao `%40`.
+
+3. Instaliraj pakete, pripremi tablice i učitaj demo podatke.
+
+   ```powershell
+   npm.cmd ci
+   npm.cmd run db:migrate
+   npm.cmd run db:seed
+   ```
+
+### Pokreni aplikaciju
+
+Dok PostgreSQL radi, ovom naredbom pokreni korisničko sučelje i API zajedno. Istu naredbu koristi pri svakom sljedećem pokretanju.
 
 ```powershell
-Copy-Item .env.example .env
-npm ci
+npm.cmd run dev
 ```
 
-On macOS or Linux use `cp .env.example .env`. Open `.env` and set `DATABASE_URL` to your local PostgreSQL database. The role needs rights to create tables and other schema objects in that database. Use URL encoding for special characters in the connection string.
+Otvori [lokalni planer](https://localhost:5173/) i klikni **Registriraj se** za izradu računa.
 
-If you want Compose to provide PostgreSQL, set `DATABASE_URL` to the Compose connection string in `.env.example` and run `npm run db:up`. Compose binds the database to loopback on port 54328, leaving port 5432 available for an existing installation.
+<details>
+<summary>Dodatne mogućnosti pokretanja</summary>
 
-```bash
-npm run db:migrate
-npm run db:seed
-npm run dev
+**PostgreSQL preko Dockera.** U `.env` upiši Compose adresu iz [`.env.example`](.env.example) koja koristi port `54328`. Prije migracija pokreni `npm.cmd run db:up`.
+
+**Demo prijava.** Nakon migracija pokreni `npm.cmd run db:seed:admin`. Korisničko ime i lozinka su `admin`. Naredba je namijenjena lokalnom razvoju i čuva postojeći račun s tim imenom.
+
+**Odvojeno pokretanje.** Pokreni svaku naredbu u zasebnom terminalu.
+
+```powershell
+# Terminal 1 - API
+npm.cmd run dev -w @up-rent/api
+
+# Terminal 2 - korisničko sučelje
+npm.cmd run dev -w @up-rent/web
 ```
 
-Open [the planner](https://localhost:5173/) and choose **Registriraj se** to create an account. For separate terminals, use `npm run dev -w @up-rent/api` and `npm run dev -w @up-rent/web`.
+[Provjera rada API-ja](http://localhost:3001/api/health) dostupna je na zadanom portu `3001`.
+</details>
 
-Vite uses HTTPS and proxies `/api` to the loopback-only Express server (port 3001 by default). Keep `VITE_API_BASE_URL=/api` for this same-origin setup. The default `APP_ORIGINS` allow the Vite development and preview URLs. With a separate TLS terminator, configure the public HTTPS origin in `APP_ORIGINS`, have the loopback proxy overwrite `X-Forwarded-Proto` and `X-Forwarded-For`, and keep Express bound to loopback.
+<details>
+<summary>Lokalni HTTPS i postavljanje na poslužitelj</summary>
 
-For browser development, set `TLS_CERT_FILE` and `TLS_KEY_FILE` to a trusted localhost PEM certificate and key. The paths are relative to the project root, and `TLS_KEY_PASSPHRASE` is optional for encrypted keys. Vite generates a self-signed fallback when a key pair is absent. With the .NET SDK on Windows, you can trust and export a development certificate as follows:
+Vite poslužuje sučelje preko HTTPS-a i prosljeđuje `/api` lokalnom Express poslužitelju. Za lokalni razvoj zadrži `VITE_API_BASE_URL=/api` i zadane vrijednosti u `APP_ORIGINS`.
+
+Vite po zadanom koristi samopotpisani certifikat. Ako preglednik upozori na certifikat, postavi pouzdani localhost certifikat i ključ kroz `TLS_CERT_FILE` i `TLS_KEY_FILE` u `.env`. Putanje su relativne u odnosu na korijen projekta. Za šifrirani ključ postavi i `TLS_KEY_PASSPHRASE`. Na Windowsu s .NET SDK-om možeš izvesti razvojni certifikat ovako.
 
 ```powershell
 New-Item -ItemType Directory -Force .certs | Out-Null
 dotnet dev-certs https --trust
-dotnet dev-certs https --export-path .certs/localhost.pem --format PEM --password '<choose a development key passphrase>'
+dotnet dev-certs https --export-path .certs/localhost.pem --format PEM --password '<odaberi lozinku za razvojni ključ>'
 ```
 
-Set the corresponding TLS values in `.env` and restart Vite. See the [Microsoft development certificate guide](https://learn.microsoft.com/en-us/dotnet/core/tools/dotnet-dev-certs).
+Nakon postavljanja TLS vrijednosti ponovno pokreni Vite. [Microsoftove upute za razvojne certifikate](https://learn.microsoft.com/en-us/dotnet/core/tools/dotnet-dev-certs)
 
-To opt into the local-only demo account, run `npm run db:seed:admin` once after migrating. Both the username and password are `admin`. The command is repeatable and preserves an existing account with that username. Use registration to create regular accounts.
+Pri postavljanju na poslužitelj posluži `index.html` za rute sučelja poput `/planer` i `/povijest`. Zasebno posluži `/api` i statičke datoteke. Stare poveznice s `/#/` preusmjeravaju se na odgovarajuće rute. Ako HTTPS obrađuje zaseban posrednički poslužitelj, u `APP_ORIGINS` upiši javno HTTPS ishodište. Postavi lokalni posrednički poslužitelj tako da prepisuje zaglavlja `X-Forwarded-Proto` i `X-Forwarded-For`, a Express ostavi na lokalnoj adresi `127.0.0.1`. Spremi `.env` i certifikate na putanje koje Git ignorira.
 
-`npm run db:seed` restores the specified catalog by public code and preserves saved runs. To reset the entire demo with empty history, configure a new dedicated database, then apply the migration and seed to it. The database role and URL can be changed independently of the application code.
+</details>
 
-## Workspace layout
+## Početni podaci
 
-| Workspace            | Purpose                                                                                            |
-| -------------------- | -------------------------------------------------------------------------------------------------- |
-| `apps/web`           | React, Vite and Tailwind UI, shadcn/ui controls, TanStack Query, and the interactive Cartesian SVG |
-| `apps/api`           | Express routes, Zod settings validation, planning service, and persistence adapter                 |
-| `packages/shared`    | Shared contracts, default rules, and the canonical demo catalog                                    |
-| `packages/optimizer` | Pure TypeScript search, route simulation, and independent solution validator                       |
-| `packages/database`  | Prisma schema, versioned migration, client, and transactional seed                                 |
+Naredba `db:seed` učitava **3 kamiona**, **11 strojeva**, **11 lokacija** uključujući bazu `L0` i **13 transportnih naloga**. Stroj iz naloga `N15` teži više od nosivosti svakog kamiona. Samostalna vožnja za nalog `N16` do lokacije `L10` s povratkom u bazu prelazi devet sati. Katalog zadržava stariji nalog `N11` s preuzimanjem i isporukom na istoj lokaciji. Pri unosu novog naloga ili izmjeni postojećeg lokacije preuzimanja i isporuke moraju se razlikovati.
 
-The API takes one repeatable-read catalog snapshot for optimization. It saves the run, normalized routes, stops, actions, and unassigned orders in one Prisma nested write. Frozen public codes, coordinates, vehicle capacities, order references, and rules let old results retain their meaning when the catalog changes. PostgreSQL stores mileage as integer tenths of a kilometer.
+U novoj bazi s početnim podacima odabir svih naloga i kamiona uz zadane postavke pretrage daje djelomičan plan. Sva tri kamiona zajedno izvršavaju **11 od 13 naloga** na ukupno **218,1 km**, a `N15` i `N16` ostaju nedodijeljeni.
 
-## Optimization
+Ponovno učitavanje vraća početne zapise prema njihovim oznakama, uključujući oznaku baze. PostgreSQL dodjeljuje nove oznake naloga nakon postojećih. Dodatni zapisi u katalogu, korisnički računi i spremljeni planovi ostaju sačuvani. Nova baza kreće s praznom poviješću optimizacija, a lokalni demo račun dodaje se zasebnom naredbom.
 
-1. Validate the catalog, coordinates, references, and single depot. Precompute the rounded Euclidean distances between all locations.
-2. Begin each truck at the depot. Evaluate all ordered positions for an order's pickup and delivery, up to the work budget. Simulate loading, ordered actions, driving, and the return leg for each route candidate.
-3. Build a greedy plan that prioritizes orders with fewer feasible placements or eligible trucks, then applies regret-2. Additional starts choose among the leading greedy candidates using a reproducible pseudorandom seed.
-4. Improve each starting plan by relocating pairs within or between trucks and swapping pairs between trucks. Try to insert remaining orders after those moves. A plan is better when it completes more orders, or when coverage is equal and its mileage is lower.
-5. Independently replay the best plan before saving. The validator checks vehicle ownership, stop and action order, loads, time and distance calculations, starting and ending at the depot, and complete accounting of all input orders.
+## Struktura projekta
 
-The output is the **best found solution** under a deterministic iteration and candidate-evaluation budget. A partial plan explains each unassigned order. The weight reason identifies a proven individual capacity conflict. The driving reason describes a failed standalone round trip and search outcome. Other reasons describe search outcomes. The search does not prove global optimality.
+| Mapa                 | Namjena                                                                                  |
+| -------------------- | ---------------------------------------------------------------------------------------- |
+| `apps/web`           | React, TypeScript, Vite, Ant Design, Tailwind CSS, TanStack Query, i18next i izvoz u PDF |
+| `apps/api`           | Node.js i Express REST API, provjera podataka pomoću Zoda, autentikacija i planiranje    |
+| `packages/shared`    | Zajednički tipovi i sheme, zadana pravila i izvorni probni podaci s dva kamiona          |
+| `packages/optimizer` | Pretraga u TypeScriptu, simulacija ruta i neovisna provjera rješenja                     |
+| `packages/database`  | Pristup PostgreSQL-u putem Prisme, verzionirane migracije i svi demo podaci              |
 
-Every leg is rounded to 0.1 km before summing. Both trucks drive at 60 km/h. The 540-minute limit applies to driving, including the return to L0. Pickup and delivery add 20 minutes each to service and elapsed work time. Consecutive actions at one location share a stop and keep separate loads and service times. A truck given zero orders has a single zero-distance depot stop. The planner treats each order as one independent load unit.
+Rute React Routera definirane su u `apps/web/src/routes/`, a komponente sučelja podijeljene su po funkcionalnosti u `components/`. Prijava i registracija imaju zasebne komponente. Mrežni zahtjevi su u `api/`, React hookovi u `hooks/`, pomoćne funkcije u `utils/`, postavke pružatelja konteksta u `providers/`, a prijevodi u `locales/`.
+
+Poslužitelj se pokreće iz `apps/api/src/server.ts`. Express rute iz `app.ts` pozivaju servise iz `services/`, koji pristupaju bazi preko Prisma repozitorija u `repositories/`. Poslužitelj učitava `DATABASE_URL` i uspostavlja vezu s PostgreSQL-om pomoću `PrismaClient` i `@prisma/adapter-pg`. Preglednik razmjenjuje JSON podatke preko ruta pod prefiksom `/api`.
+
+API za svaku optimizaciju čita jednu dosljednu snimku kataloga u transakciji s razinom izolacije `REPEATABLE READ`. Plan, rute, stajanja, radnje i nedodijeljeni nalozi spremaju se jednim ugniježđenim upisom kroz Prismu. Snimka izvornih oznaka, koordinata, kapaciteta vozila, referenci na naloge i pravila omogućuje pregled spremljenog plana i nakon izmjena kataloga. Udaljenosti se u PostgreSQL-u spremaju kao cijeli brojevi u desetinkama kilometra.
+
+## Optimizacija
+
+1. Algoritam provjerava katalog, koordinate i veze među zapisima te potvrđuje da postoji točno jedna baza. Unaprijed računa i zaokružuje euklidske udaljenosti između svih lokacija.
+2. Svaki kamion polazi iz baze. Algoritam ispituje gdje može umetnuti preuzimanje i kasniju isporuku svakog naloga dok ne potroši predviđeni broj provjera. Za svaku moguću rutu simulira radnje, promjene tereta, vožnju i povratak u bazu.
+3. Pohlepni algoritam daje prednost nalozima koji imaju manje izvedivih mjesta u ruti ili manje vozila koja ih mogu prevesti. Pravilo poznato kao `regret-2` uspoređuje trošak najboljeg i drugog najboljeg umetanja. Pri dodatnim pokretanjima algoritam bira među boljim kandidatima pomoću ponovljivog pseudoslučajnog odabira.
+4. Lokalne promjene premještaju parove preuzimanja i isporuke unutar rute ili među kamionima te razmjenjuju parove između vozila. Nakon promjene algoritam ponovno pokušava umetnuti preostale naloge. Planove uspoređuje prema broju izvršenih naloga, broju aktivnih kamiona pa prema ukupnoj udaljenosti.
+5. Prije vraćanja rezultata neovisna provjera ponovno prolazi kroz najbolji plan. Provjerava dodjelu naloga vozilima, redoslijed stajanja i radnji, teret, izračun vremena i udaljenosti, polazak i povratak u bazu te status svakog ulaznog naloga.
+
+Rezultat je **najbolje pronađeno rješenje** unutar zadanog broja krugova i provjerenih kandidata. Globalna optimalnost ostaje nedokazana. Djelomičan plan navodi razlog za svaki nedodijeljeni nalog. Prevelika masa znači da stroj premašuje nosivost svih odabranih vozila. Razlog vezan uz vrijeme vožnje opisuje prekoračenje na samostalnoj povratnoj ruti i ishod pretrage rasporeda. Ostali razlozi opisuju što je pretraga uspjela pronaći.
+
+Svaka dionica zaokružuje se na 0,1 km prije zbrajanja. Model koristi prosječnu brzinu od 60 km/h i ograničenje od 540 minuta vožnje po kamionu, uključujući povratak u bazu. Svaki utovar i istovar dodaju po 20 minuta ukupnom vremenu rada. Uzastopne radnje na istoj lokaciji čine jedno stajanje, uz prikaz tereta i vremena završetka svake radnje. Kamion bez dodijeljenih naloga ima samo jedno stajanje u bazi s udaljenošću od 0 km. Svaki nalog predstavlja zasebnu jedinicu tereta.
 
 ## REST API
 
-`GET /api/health` is public. The authentication and planning endpoints require HTTPS. State-changing requests also require a matching `Origin` header, and planning endpoints require a signed-in user.
+`GET /api/health` je javno dostupan. Rute za autentikaciju i planiranje zahtijevaju HTTPS. Za zahtjeve koji mijenjaju podatke zaglavlje `Origin` mora odgovarati dopuštenom ishodištu, a za planiranje je potrebna prijava.
 
-| Method | Path                 | Purpose                                                                 |
-| ------ | -------------------- | ----------------------------------------------------------------------- |
-| POST   | `/api/auth/register` | Create an account and start a session with a JSON username and password |
-| POST   | `/api/auth/login`    | Start a session with a JSON username and password                       |
-| GET    | `/api/auth/me`       | Return the signed-in user's ID and username                             |
-| POST   | `/api/auth/refresh`  | Rotate the access and refresh cookies                                   |
-| POST   | `/api/auth/logout`   | Revoke the session and clear the cookies                                |
+| Metoda | Putanja              | Namjena                                                                   |
+| ------ | -------------------- | ------------------------------------------------------------------------- |
+| POST   | `/api/auth/register` | Stvara račun i pokreće sesiju pomoću korisničkog imena i lozinke u JSON-u |
+| POST   | `/api/auth/login`    | Pokreće sesiju pomoću korisničkog imena i lozinke u JSON-u                |
+| GET    | `/api/auth/me`       | Vraća identifikator i korisničko ime prijavljenog korisnika               |
+| POST   | `/api/auth/refresh`  | Izdaje nove kolačiće za pristup i obnovu sesije                           |
+| POST   | `/api/auth/logout`   | Poništava sesiju i briše kolačiće                                         |
 
-The access token lasts up to 15 minutes. A session can refresh for up to seven days from sign-in. The cookies are host-only, `Secure`, `HttpOnly`, and `SameSite=Strict`. PostgreSQL stores SHA-256 token digests and salted scrypt password hashes. Login and registration are rate-limited in memory. [OWASP password storage guidance](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html).
+Pristupni token vrijedi do 15 minuta. Sesija se može obnavljati do sedam dana od prijave. Kolačići vrijede samo za poslužitelj koji ih je izdao te koriste atribute `Secure`, `HttpOnly` i `SameSite=Strict`. PostgreSQL pohranjuje sažetke tokena izračunate algoritmom SHA-256 i sažetke lozinki izračunate algoritmom scrypt sa slučajnom soli. Poslužitelj u memoriji ograničava učestalost zahtjeva za prijavu i registraciju. [OWASP-ove smjernice za pohranu lozinki](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html)
 
-| Method | Path                         | Data in the response                                                                 |
-| ------ | ---------------------------- | ------------------------------------------------------------------------------------ |
-| GET    | `/api/health`                | Process health                                                                       |
-| GET    | `/api/vehicles`              | Vehicle capacities                                                                   |
-| GET    | `/api/machines`              | Machines and weights                                                                 |
-| GET    | `/api/locations`             | Simulated coordinates and depot                                                      |
-| GET    | `/api/orders`                | Orders, machines, and pickup/delivery locations                                      |
-| POST   | `/api/orders`                | Create an order with `machineCode`, `pickupLocationCode`, and `deliveryLocationCode` |
-| POST   | `/api/optimization-runs`     | Saved run with the input snapshot, routes, timings, and diagnostics                  |
-| GET    | `/api/optimization-runs`     | Run summaries, newest first                                                          |
-| GET    | `/api/optimization-runs/:id` | Full saved detail                                                                    |
+| Metoda | Putanja                               | Namjena                                                                                                  |
+| ------ | ------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| GET    | `/api/health`                         | Provjerava radi li proces API-ja                                                                         |
+| GET    | `/api/vehicles`                       | Dohvaća vozila i njihove kapacitete                                                                      |
+| GET    | `/api/machines`                       | Dohvaća strojeve i njihove mase                                                                          |
+| GET    | `/api/locations`                      | Dohvaća koordinate lokacija i oznaku baze                                                                |
+| GET    | `/api/orders`                         | Dohvaća naloge, strojeve i lokacije preuzimanja i isporuke                                               |
+| POST   | `/api/optimization-runs`              | Izračunava i odmah sprema plan s ulaznim podacima, rutama, vremenima i dijagnostikom                     |
+| GET    | `/api/optimization-runs`              | Dohvaća sažetke spremljenih planova, od najnovijeg prema najstarijem                                     |
+| GET    | `/api/optimization-runs/:id`          | Dohvaća sve pojedinosti spremljenog plana                                                                |
+| DELETE | `/api/optimization-runs/:id`          | Briše spremljeni plan i njegove rute, stajanja, radnje i nedodijeljene naloge. Vraća `{ "data": null }`. |
+| POST   | `/api/optimization-previews`          | Izračunava privatni pregled plana prema istim ulaznim podacima kao izravno spremanje                     |
+| GET    | `/api/optimization-previews/:id`      | Dohvaća nespremljeni pregled                                                                             |
+| POST   | `/api/optimization-previews/:id/save` | Sprema pregledani plan u povijest                                                                        |
 
-POST accepts an empty request or an object with optional integer settings. Defaults are `seed: 42`, `maxIterations: 12` (local-search rounds), `starts: 6`, and `maxEvaluations: 75000`. The maximum evaluation budget is 300000. A successful POST returns HTTP 201 and `{ "data": { ... } }`. Inspect `data.status` for `COMPLETE` or `PARTIAL`, and `data.unassignedOrders` for coverage exceptions. Failures use `{ "error": { "code": "...", "message": "...", "details": ... } }` with an appropriate HTTP status.
+Planer stvara preglede u memoriji i sprema ih na zahtjev. U memoriji može biti najviše 100 pregleda, a svaki vrijedi do 30 minuta. Izravan POST na `/api/optimization-runs` odmah sprema izračunati plan.
+
+Obje rute za izračun prihvaćaju neobavezno polje `plannedStartAt` u formatu ISO 8601 s vremenskim pomakom. Ako polje izostane, poslužitelj uzima trenutak pokretanja izračuna. Pri spremanju pregleda planirani početak se zadržava. Planer prikazuje dolazak, odlazak, zadržavanje na lokaciji i očekivani završetak svakog preuzimanja i isporuke u vremenskoj zoni preglednika. Kada termin pada na kasniji datum, prikazuje se i datum.
+
+Rute `/api/orders`, `/api/machines`, `/api/locations` i `/api/vehicles` prihvaćaju POST za stvaranje zapisa. Za dohvat zapisa metodom GET, zamjenu cijelog zapisa metodom PUT ili brisanje metodom DELETE dodaj URL-kodiranu oznaku zapisa na kraj putanje.
+
+- Pri upisu naloga šalju se `machineCode`, `pickupLocationCode` i `deliveryLocationCode`.
+- Pri upisu stroja šalju se `code` i `weightKg`.
+- Pri upisu lokacije šalju se `code`, `name`, `xKm`, `yKm` i `isBase`.
+- Pri upisu vozila šalju se `code`, `name`, `maxPayloadKg` i `maxMachineCount`.
+
+Označavanje nove lokacije kao baze zamjenjuje prethodnu bazu. Pokušaj brisanja aktivne baze ili stroja ili lokacije koje koristi nalog vraća HTTP 409. Uspješno brisanje vraća `{ "data": null }`. Spremljeni planovi zadržavaju snimku kataloga nakon izmjena i brisanja. Za pokretanje optimizacije potrebno je barem jedno vozilo.
+
+POST na `/api/optimization-runs` ili `/api/optimization-previews` prihvaća zahtjev bez tijela ili JSON objekt s neobaveznim cjelobrojnim postavkama. Za ograničavanje odabira pošalji neprazan niz `orderCodes` ili `vehicleCodes`. Izostavljanje niza uključuje sve trenutačne zapise te vrste. Spremanje pregleda na `/api/optimization-previews/:id/save` zahtijeva JSON polje `name` od 1 do 120 znakova nakon uklanjanja razmaka s početka i kraja.
+
+Zadane su vrijednosti `seed: 42`, `maxIterations: 12` (krugovi lokalne pretrage), `starts: 6` i `maxEvaluations: 75000`. Gornja granica broja provjera kandidata iznosi 300 000. Uspješan POST vraća HTTP 201 i `{ "data": { ... } }`. Polje `data.status` označava potpun (`COMPLETE`) ili djelomičan (`PARTIAL`) plan, a `data.unassignedOrders` navodi nedodijeljene naloge. Pogreške vraćaju `{ "error": { "code": "...", "message": "...", "details": ... } }` s odgovarajućim HTTP statusom.
 
 ```powershell
 $origin = 'https://localhost:5173'
 $headers = @{ Origin = $origin }
-$credentials = @{ username = 'admin'; password = 'admin' } | ConvertTo-Json
+$account = Get-Credential -Message 'Unesi korisničko ime i lozinku za planer'
+$credentials = @{
+  username = $account.UserName
+  password = $account.GetNetworkCredential().Password
+} | ConvertTo-Json
 Invoke-RestMethod -Method Post -Uri "$origin/api/auth/login" -Headers $headers `
   -ContentType application/json -Body $credentials -SessionVariable planner
 $plan = Invoke-RestMethod -Method Post -Uri "$origin/api/optimization-runs" -Headers $headers `
@@ -103,32 +188,44 @@ $plan.data | Select-Object status, completedOrderCount, totalDistanceKm
 Invoke-RestMethod "$origin/api/optimization-runs/$($plan.data.id)" -WebSession $planner
 ```
 
-On the untouched demo catalog, default settings produced `COMPLETE`, 10 completed orders, and 184.5 km. Truck A remained at L0. Truck B drove 184.5 minutes and performed 400 minutes of service, for 584.5 minutes of elapsed work. The first greedy solution completed the same orders in 191.3 km.
+## Provjere i demonstracija
 
-## Checks and demo
+### Pokretanje testova
+
+Naredbe pokreni iz korijena projekta nakon instalacije paketa. Za testove PostgreSQL može biti ugašen. Na macOS-u i Linuxu koristi `npm` umjesto `npm.cmd`.
+
+```powershell
+# Svi testovi
+npm.cmd test
+
+# Naziv, rezultat i trajanje svakog testa
+npm.cmd test -- --reporter=verbose
+
+# Samo testovi poslovnih ograničenja ruta
+npm.cmd test -- --reporter=verbose -t "route constraints"
+```
+
+### Ostale provjere
 
 ```bash
 npm run format:check
 npm run lint
 npm run typecheck
-npm test
 npm run build
 ```
 
-Run `npm run format` to apply Prettier. Vitest covers routing, the independent validator, and Supertest API tests using a mock repository. These tests run without PostgreSQL. Cases cover overweight and excess-count loads, pickup precedence, same-truck delivery, empty routes, depot return, the driving cap, per-leg rounding, multiple actions, heavy machines, order coverage, seeded reproducibility, local improvement, invalid references, and saved-run behavior.
+Naredba `npm run format` oblikuje kod pomoću Prettiera. Vitest pokreće testove izračuna ruta i neovisne provjere plana te testove API-ja koji koriste Supertest i probni repozitorij. Testovi provjeravaju ograničenja mase i broja strojeva, preuzimanje prije isporuke, prijevoz istim kamionom, prazne rute, povratak u bazu, ograničenje vožnje, zaokruživanje po dionici, više radnji na stajanju, dodjelu teških strojeva, obuhvat naloga, ponovljivost pretrage, lokalno poboljšanje plana, nevažeće reference i rad sa spremljenim planovima.
 
-For a demo, inspect the catalog under **Pregled**, go to **Planer ruta**, and select **Pokreni optimizaciju**. Compare the load before and after a grouped stop, select a repeated location in the SVG, and reopen the result under **Povijest**. Expand **Dijagnostika pretrage** to compare the initial and final distances.
+Za demonstraciju otvori katalog na stranici **Pregled**, a zatim odaberi naloge i kamione na stranici **Planer ruta**. Postavi datum i vrijeme početka te pokreni optimizaciju. Odaberi lokaciju na karti za prikaz očekivanog završetka radnji i provjeri razloge za nedodijeljene naloge. Spremi plan s nazivom, otvori ga iz **Povijesti** i preuzmi PDF.
 
-The built API can be run with `npm run start -w @up-rent/api`. With the API running, use `npm run preview -w @up-rent/web` to serve the built UI locally.
+Izgrađenu verziju API-ja pokreni naredbom `npm run start -w @up-rent/api`. Dok API radi, naredba `npm run preview -w @up-rent/web` lokalno poslužuje izgrađenu verziju sučelja.
 
-## Limitations and AI disclosure
+## Ograničenja i upotreba umjetne inteligencije
 
-This prototype uses simulated Cartesian locations and a synchronous, bounded heuristic. Signed-in users share the planner, catalog, and saved runs. They can add orders using the existing machines and locations. Travel time windows and multiday scheduling are outside the prototype.
+Aplikacija modelira vožnju kartezijskim koordinatama i zadanom prosječnom brzinom. Koristi sinkronu heurističku pretragu s ograničenim brojem provjera. Prijavljeni korisnici dijele katalog i spremljene planove. Planer izračunava jedan raspored od odabranog početka, uz prijelaz vremena stajanja na sljedeći datum prema potrebi.
 
-OpenAI Codex assisted with implementation, tests, and documentation. Automated business-rule and API tests, static checks, a production build, and a browser walkthrough were used to verify the work. The database migration and repeated seed were exercised on local PostgreSQL 18, and real API round trips verified persisted complete and partial runs and historical snapshots. The optional Compose file was checked with `docker compose config --quiet`.
+OpenAI Codex pomogao je pri izradi aplikacije, testova i dokumentacije. Provjera je uključila automatizirane testove poslovnih pravila i API-ja, statičke provjere, izgradnju produkcijske verzije i prolazak kroz aplikaciju u pregledniku. Migracije i ponovljeni unos početnih podataka provjereni su na lokalnom PostgreSQL-u 18. Zahtjevi prema pokrenutom API-ju potvrdili su spremanje potpunih i djelomičnih planova te dohvat snimki povijesnih podataka. Konfiguracija Docker Composea provjerena je naredbom `docker compose config --quiet`.
 
-Disclosure template for future changes: “AI tool used: ___. Assistance provided: ___. Independently verified by: ___.”
+Za buduće izmjene evidentiraj korišteni AI alat, u čemu je pomogao i tko je rad neovisno provjerio.
 
-Implementation and verification took approximately 22 minutes of elapsed time from the initial workspace checks.
-
-Implementation references: [Prisma 7 PostgreSQL setup](https://www.prisma.io/docs/v7/prisma-orm/quickstart/postgresql), [shadcn/ui Vite setup](https://ui.shadcn.com/docs/installation/vite).
+Tehničke upute korištene pri izradi. [Postavljanje Prisme 7 s PostgreSQL-om](https://www.prisma.io/docs/v7/prisma-orm/quickstart/postgresql) · [Prilagodba teme u Ant Designu](https://ant.design/docs/react/customize-theme/)

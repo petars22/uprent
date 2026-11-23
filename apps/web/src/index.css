@@ -1,32 +1,70 @@
 @import "tailwindcss";
 
-@theme inline {
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme static {
   --font-sans: "Inter", "Segoe UI", system-ui, sans-serif;
-  --color-background: #f3f6fb;
-  --color-foreground: #15253c;
+  --color-background: #f1f1ef;
+  --color-foreground: #262626;
   --color-card: #ffffff;
-  --color-card-foreground: #15253c;
+  --color-card-foreground: #262626;
   --color-popover: #ffffff;
-  --color-popover-foreground: #15253c;
-  --color-primary: #2154ce;
-  --color-primary-foreground: #ffffff;
-  --color-secondary: #ebf1fc;
-  --color-secondary-foreground: #163a88;
-  --color-muted: #edf2f8;
-  --color-muted-foreground: #52647b;
-  --color-accent: #e8effc;
-  --color-accent-foreground: #193d8e;
+  --color-popover-foreground: #262626;
+  --color-primary: #ffff00;
+  --color-primary-foreground: #262626;
+  --color-emphasis: #625700;
+  --color-secondary: #efefea;
+  --color-secondary-foreground: #393935;
+  --color-muted: #efefec;
+  --color-muted-foreground: #575752;
+  --color-accent: #f8f5c7;
+  --color-accent-foreground: #383300;
   --color-destructive: #b42318;
-  --color-border: #dbe4ef;
-  --color-input: #cbd8e8;
-  --color-ring: #3b6ee2;
-  --color-sidebar-panel: #101d32;
-  --color-sidebar-active: #253958;
-  --color-truck-a: #2154ce;
+  --color-border: #deded8;
+  --color-input: #c9c9c1;
+  --color-ring: #776900;
+  --color-sidebar-panel: #333333;
+  --color-sidebar-active: #474747;
+  --color-truck-a: #807000;
   --color-truck-b: #0b7667;
+  --color-truck-c: #8b4ab6;
+  --color-truck-d: #a94b22;
+  --color-inset: #fafaf8;
   --radius-lg: 0.85rem;
   --radius-md: 0.6rem;
   --radius-sm: 0.4rem;
+}
+
+:root {
+  color-scheme: light;
+}
+
+:root.dark {
+  color-scheme: dark;
+  --color-background: #1e1e1e;
+  --color-foreground: #f3f3ef;
+  --color-card: #282828;
+  --color-card-foreground: #f3f3ef;
+  --color-popover: #303030;
+  --color-popover-foreground: #f3f3ef;
+  --color-emphasis: #f3ed76;
+  --color-secondary: #3b3b36;
+  --color-secondary-foreground: #eeeeea;
+  --color-muted: #323230;
+  --color-muted-foreground: #bdbdb4;
+  --color-accent: #454327;
+  --color-accent-foreground: #fffaab;
+  --color-destructive: #fb8b83;
+  --color-border: #484842;
+  --color-input: #606058;
+  --color-ring: #ffff00;
+  --color-sidebar-panel: #242424;
+  --color-sidebar-active: #3d3d36;
+  --color-truck-a: #eee169;
+  --color-truck-b: #6cdec5;
+  --color-truck-c: #d8a1fa;
+  --color-truck-d: #ffb78f;
+  --color-inset: #232323;
 }
 
 @layer base {
@@ -39,4 +77,8 @@
   svg text {
     font-family: var(--font-sans);
   }
+}
+
+.selected-route-stop > td {
+  background: var(--color-accent);
 }

@@ -19,6 +19,7 @@ export { validateSolution } from "./validator.js";
 interface Plan {
   routes: SearchRoute[];
   assigned: Set<number>;
+  activeVehicles: number;
   distance: number;
 }
 
@@ -39,15 +40,16 @@ function plan(routes: SearchRoute[]): Plan {
     assigned: new Set(
       routes.flatMap(({ actions }) => actions.filter((token) => token > 0)),
     ),
+    activeVehicles: routes.filter(({ actions }) => actions.length > 0).length,
     distance: routes.reduce((total, route) => total + route.distance, 0),
   };
 }
 
-function better(candidate: Plan, current: Plan) {
+function comparePlans(a: Plan, b: Plan) {
   return (
-    candidate.assigned.size > current.assigned.size ||
-    (candidate.assigned.size === current.assigned.size &&
-      candidate.distance < current.distance)
+    b.assigned.size - a.assigned.size ||
+    b.activeVehicles - a.activeVehicles ||
+    a.distance - b.distance
   );
 }
 
@@ -115,16 +117,27 @@ function fill(
   initial: Plan,
   budget: Budget,
   random?: () => number,
+  preferIdleVehicles = true,
 ): Plan {
   let current = initial;
   while (
     current.assigned.size < context.orders.length &&
     budget.used < budget.max
   ) {
+    const needsVehicle =
+      preferIdleVehicles && current.activeVehicles < current.routes.length;
     const candidates = context.orders.flatMap(({ weight }, index) => {
       const order = index + 1;
       if (current.assigned.has(order)) return [];
-      const [best, next] = placements(context, current.routes, order, budget);
+      const allPlacements = placements(context, current.routes, order, budget);
+      const idlePlacements = needsVehicle
+        ? allPlacements.filter(
+            ({ vehicle }) => !current.routes[vehicle].actions.length,
+          )
+        : [];
+      const [best, next] = idlePlacements.length
+        ? idlePlacements
+        : allPlacements;
       if (!best) return [];
       const eligibleTrucks = context.input.vehicles.filter(
         (vehicle) => vehicle.maxPayloadKg >= weight,
@@ -132,6 +145,7 @@ function fill(
       return [
         {
           best,
+          activatesVehicle: idlePlacements.length > 0,
           eligibleTrucks,
           regret: next ? next.extraDistance - best.extraDistance : Infinity,
         },
@@ -141,6 +155,7 @@ function fill(
 
     candidates.sort(
       (a, b) =>
+        Number(b.activatesVehicle) - Number(a.activatesVehicle) ||
         Number(b.regret === Infinity) - Number(a.regret === Infinity) ||
         a.eligibleTrucks - b.eligibleTrucks ||
         b.regret - a.regret ||
@@ -196,7 +211,7 @@ function improve(context: SearchContext, current: Plan, budget: Budget): Plan {
         plan(replaceRoute(routes, target, route)),
         budget,
       );
-      if (better(candidate, best)) best = candidate;
+      if (comparePlans(candidate, best) < 0) best = candidate;
     }
   }
 
@@ -226,7 +241,7 @@ function improve(context: SearchContext, current: Plan, budget: Budget): Plan {
         right.route,
       );
       const candidate = fill(context, plan(routes), budget);
-      if (better(candidate, best)) best = candidate;
+      if (comparePlans(candidate, best) < 0) best = candidate;
     }
   }
   return best;
@@ -303,15 +318,17 @@ export function optimize(
     start < settings.starts && budget.used < budget.max;
     start++
   ) {
-    const candidate = fill(context, empty, budget, random);
-    if (better(candidate, best)) best = candidate;
+    // Keep a distance-first start to explore plans the vehicle preference may miss.
+    const candidate =
+      start === 1 && context.input.vehicles.length > 1
+        ? fill(context, empty, budget, undefined, false)
+        : fill(context, empty, budget, random);
+    if (comparePlans(candidate, best) < 0) best = candidate;
     candidates.push(candidate);
     if (!candidate.assigned.size) break;
   }
 
-  candidates.sort(
-    (a, b) => b.assigned.size - a.assigned.size || a.distance - b.distance,
-  );
+  candidates.sort(comparePlans);
   let iterations = 0;
   for (
     let round = 0;
@@ -322,9 +339,9 @@ export function optimize(
     for (const [index, candidate] of candidates.entries()) {
       if (budget.used >= budget.max) break;
       const next = improve(context, candidate, budget);
-      if (!better(next, candidate)) continue;
+      if (comparePlans(next, candidate) >= 0) continue;
       candidates[index] = next;
-      if (better(next, best)) best = next;
+      if (comparePlans(next, best) < 0) best = next;
       changed = true;
     }
     iterations++;
@@ -332,7 +349,7 @@ export function optimize(
   }
 
   return {
-    algorithm: "regret-2-multistart-local-search-v1",
+    algorithm: "regret-2-multistart-local-search-v3",
     status:
       best.assigned.size === context.orders.length ? "COMPLETE" : "PARTIAL",
     totalDistanceKm: best.distance / 10,
@@ -348,7 +365,9 @@ export function optimize(
       initialCompletedOrderCount: initial.assigned.size,
       bestDistanceKm: best.distance / 10,
       improvementPercent:
-        initial.assigned.size === best.assigned.size && initial.distance > 0
+        initial.assigned.size === best.assigned.size &&
+        initial.activeVehicles === best.activeVehicles &&
+        initial.distance > 0
           ? ((initial.distance - best.distance) / initial.distance) * 100
           : null,
       iterations,

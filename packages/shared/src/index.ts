@@ -25,6 +25,14 @@ export const vehicleSchema = z.object({
   maxPayloadKg: z.int().positive(),
   maxMachineCount: z.int().positive(),
 });
+export const vehicleWriteSchema = vehicleSchema
+  .extend({
+    code: z.string().trim().min(1).max(100),
+    name: z.string().trim().min(1).max(200),
+    maxPayloadKg: z.int().positive().max(2_147_483_647),
+    maxMachineCount: z.int().positive().max(2_147_483_647),
+  })
+  .strict();
 export const machineSchema = z.object({ code, weightKg: z.int().positive() });
 export const locationSchema = z.object({
   code,
@@ -33,13 +41,35 @@ export const locationSchema = z.object({
   yKm: z.number(),
   isBase: z.boolean(),
 });
+export const machineWriteSchema = machineSchema
+  .extend({
+    code: z.string().trim().min(1).max(100),
+    weightKg: z.int().positive().max(2_147_483_647),
+  })
+  .strict();
+export const locationWriteSchema = locationSchema
+  .extend({
+    code: z.string().trim().min(1).max(100),
+    name: z.string().trim().min(1).max(200),
+  })
+  .strict();
 export const orderSchema = z.object({
   code,
   machineCode: code,
   pickupLocationCode: code,
   deliveryLocationCode: code,
 });
-export const newOrderSchema = orderSchema.omit({ code: true }).strict();
+export const newOrderSchema = orderSchema
+  .omit({ code: true })
+  .strict()
+  .refine(
+    ({ pickupLocationCode, deliveryLocationCode }) =>
+      pickupLocationCode !== deliveryLocationCode,
+    {
+      path: ["deliveryLocationCode"],
+      message: "Lokacije preuzimanja i isporuke moraju biti različite.",
+    },
+  );
 export const drivingRulesSchema = z.object({
   averageSpeedKmh: z.number().positive(),
   maxDrivingMinutes: z.number().nonnegative(),
@@ -66,17 +96,37 @@ export const optimizationSettingsSchema = z.strictObject({
   starts: z.int().min(1).max(20).default(6),
   maxEvaluations: z.int().min(1).max(300_000).default(75_000),
 });
+export const optimizationRequestSchema = optimizationSettingsSchema.extend({
+  orderCodes: z.array(code).min(1).optional(),
+  vehicleCodes: z.array(code).min(1).optional(),
+  plannedStartAt: z.iso.datetime({ offset: true }).optional(),
+});
+export const MAX_OPTIMIZATION_NAME_LENGTH = 120;
+export const saveOptimizationSchema = z.strictObject({
+  name: z.string().trim().min(1).max(MAX_OPTIMIZATION_NAME_LENGTH),
+});
 export const DEFAULT_SETTINGS = optimizationSettingsSchema.parse({});
 
 export type Vehicle = z.infer<typeof vehicleSchema>;
 export type Machine = z.infer<typeof machineSchema>;
 export type Location = z.infer<typeof locationSchema>;
+type Coordinates = Pick<Location, "xKm" | "yKm">;
+
+export function distanceTenths(from: Coordinates, to: Coordinates): number {
+  return Math.round(Math.hypot(to.xKm - from.xKm, to.yKm - from.yKm) * 10);
+}
+
 export type TransportOrder = z.infer<typeof orderSchema>;
 export type NewOrder = z.infer<typeof newOrderSchema>;
 export type PlanningInput = z.infer<typeof planningInputSchema>;
 export type DrivingRules = z.infer<typeof drivingRulesSchema>;
 export type OptimizationSettings = z.infer<typeof optimizationSettingsSchema>;
 export type OptimizationOptions = Partial<OptimizationSettings>;
+export type OptimizationRequest = z.input<typeof optimizationRequestSchema>;
+export type OptimizationSelection = Pick<
+  OptimizationRequest,
+  "orderCodes" | "vehicleCodes" | "plannedStartAt"
+>;
 
 export interface OrderDetails extends TransportOrder {
   machine: Machine;
@@ -153,7 +203,12 @@ export type RunSummary = Pick<
   | "totalDistanceKm"
   | "completedOrderCount"
   | "inputOrderCount"
-> & { id: string; createdAt: string };
+> & {
+  id: string;
+  createdAt: string;
+  name: string | null;
+  plannedStartAt: string | null;
+};
 
 export type SavedRun = OptimizationResult &
   RunSummary & { input: PlanningInput };

@@ -1,10 +1,12 @@
-import { demoInput } from "@up-rent/shared/demo";
+import { demoCatalog } from "./demo-catalog.js";
 import { createDatabase } from "./index.js";
 
 const database = createDatabase();
 try {
   await database.$transaction(async (tx) => {
-    for (const vehicle of demoInput.vehicles) {
+    // Keep concurrent order inserts from claiming a demo code during seeding.
+    await tx.$executeRaw`LOCK TABLE "TransportOrder" IN SHARE ROW EXCLUSIVE MODE`;
+    for (const vehicle of demoCatalog.vehicles) {
       await tx.vehicle.upsert({
         where: { code: vehicle.code },
         create: vehicle,
@@ -12,7 +14,7 @@ try {
       });
     }
     const machineIds = new Map<string, string>();
-    for (const machine of demoInput.machines) {
+    for (const machine of demoCatalog.machines) {
       const saved = await tx.machine.upsert({
         where: { code: machine.code },
         create: machine,
@@ -21,7 +23,11 @@ try {
       machineIds.set(saved.code, saved.id);
     }
     const locationIds = new Map<string, string>();
-    for (const location of demoInput.locations) {
+    await tx.location.updateMany({
+      where: { isBase: true },
+      data: { isBase: false },
+    });
+    for (const location of demoCatalog.locations) {
       const saved = await tx.location.upsert({
         where: { code: location.code },
         create: location,
@@ -29,7 +35,7 @@ try {
       });
       locationIds.set(saved.code, saved.id);
     }
-    for (const order of demoInput.orders) {
+    for (const order of demoCatalog.orders) {
       const machineId = machineIds.get(order.machineCode);
       const pickupLocationId = locationIds.get(order.pickupLocationCode);
       const deliveryLocationId = locationIds.get(order.deliveryLocationCode);
@@ -48,8 +54,20 @@ try {
         update: data,
       });
     }
+    await tx.$queryRaw`
+      SELECT setval(
+        '"TransportOrder_code_seq"'::regclass,
+        GREATEST(
+          (SELECT last_value FROM "TransportOrder_code_seq"),
+          MAX(substring("code" FROM '^N([0-9]{1,18})$')::bigint)
+        )
+      )
+      FROM "TransportOrder"
+    `;
   });
-  console.log("Seeded the UP RENT demo catalog.");
+  console.log(
+    `Seeded ${demoCatalog.vehicles.length} vehicles, ${demoCatalog.machines.length} machines, ${demoCatalog.locations.length} locations, and ${demoCatalog.orders.length} orders.`,
+  );
 } finally {
   await database.$disconnect();
 }
