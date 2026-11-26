@@ -1,4 +1,4 @@
-import { demoCatalog } from "./demo-catalog.js";
+import { demoCatalog, demoDrivers } from "./demo-catalog.js";
 import { createDatabase } from "./index.js";
 
 const database = createDatabase();
@@ -12,6 +12,20 @@ try {
         create: vehicle,
         update: vehicle,
       });
+    }
+    for (const [index, driver] of demoDrivers.entries()) {
+      const added = await tx.driver.createMany({
+        data: driver,
+        skipDuplicates: true,
+      });
+      if (added.count) {
+        await tx.driver.update({
+          where: { code: driver.code },
+          data: {
+            vehicles: { connect: { code: demoCatalog.vehicles[index].code } },
+          },
+        });
+      }
     }
     const machineIds = new Map<string, string>();
     for (const machine of demoCatalog.machines) {
@@ -66,7 +80,7 @@ try {
     `;
   });
   console.log(
-    `Seeded ${demoCatalog.vehicles.length} vehicles, ${demoCatalog.machines.length} machines, ${demoCatalog.locations.length} locations, and ${demoCatalog.orders.length} orders.`,
+    `Seeded ${demoCatalog.vehicles.length} vehicles, ${demoDrivers.length} drivers, ${demoCatalog.machines.length} machines, ${demoCatalog.locations.length} locations, and ${demoCatalog.orders.length} orders.`,
   );
 } finally {
   await database.$disconnect();

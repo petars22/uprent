@@ -9,22 +9,24 @@ export function UnassignedOrders({ run }: { run: SavedRun }) {
   if (!run.unassignedOrders.length) return null;
 
   return (
-    <Alert
-      type="warning"
-      showIcon
-      title={t("unassignedCount", {
-        countLabel: count(run.unassignedOrders.length),
-      })}
-      description={
-        <ul className="list-disc space-y-1 pl-4">
-          {run.unassignedOrders.map((order) => (
-            <li key={order.orderCode}>
-              <strong>{order.orderCode}</strong> ·{" "}
-              {unassignedOrderReason(order, run.input, t)}
-            </li>
-          ))}
-        </ul>
-      }
-    />
+    <div className="mb-5">
+      <Alert
+        type="warning"
+        showIcon
+        title={t("unassignedCount", {
+          countLabel: count(run.unassignedOrders.length),
+        })}
+        description={
+          <ul className="list-disc space-y-1 pl-4">
+            {run.unassignedOrders.map((order) => (
+              <li key={order.orderCode}>
+                <strong>{order.orderCode}</strong> ·{" "}
+                {unassignedOrderReason(order, run.input, t)}
+              </li>
+            ))}
+          </ul>
+        }
+      />
+    </div>
   );
 }

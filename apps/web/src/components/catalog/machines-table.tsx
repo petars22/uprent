@@ -15,7 +15,11 @@ export function MachinesTable({ machines }: { machines: Machine[] }) {
       <Table
         aria-label={t("machines")}
         size="small"
-        pagination={false}
+        pagination={{
+          pageSize: 10,
+          hideOnSinglePage: true,
+          showSizeChanger: false,
+        }}
         scroll={{ x: "max-content" }}
         rowKey="code"
         dataSource={machines}

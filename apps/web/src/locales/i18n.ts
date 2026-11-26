@@ -1,7 +1,7 @@
 import i18n from "i18next";
 import { initReactI18next } from "react-i18next";
-import en from "./en.json";
-import hr from "./hr.json";
+import en from "@up-rent/shared/locales/en.json";
+import hr from "@up-rent/shared/locales/hr.json";
 
 export type Language = "hr" | "en";
 

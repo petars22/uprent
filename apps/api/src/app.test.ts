@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type {
   AuthUser,
+  Driver,
   NewOrder,
   PlanningInput,
   RunSummary,
@@ -9,11 +10,23 @@ import type {
 import { demoInput } from "@up-rent/shared/demo";
 import { validateSolution } from "@up-rent/optimizer";
 import request, { type Response } from "supertest";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { GoogleAuth } from "google-auth-library";
 import { createApp } from "./app.js";
+import { googleModel, googleResult } from "./services/google-model.js";
+import { DEFAULT_SETTINGS } from "@up-rent/shared";
+import { googleFleet } from "./services/google-fleet.js";
 import { ApiError } from "./middleware/errors.js";
 import type { AuthRepository, SessionTokens } from "./repositories/auth.js";
-import type { PlanningRepository } from "./repositories/planning.js";
+import type {
+  GoogleUsageSnapshot,
+  PlanningRepository,
+  VehiclePhoto,
+} from "./repositories/planning.js";
+import {
+  googleBillingMonth,
+  summarizeGoogleUsage,
+} from "./services/google-analytics.js";
 
 const secure = {
   "X-Forwarded-Proto": "https",
@@ -24,8 +37,14 @@ const refreshCookie = "__Secure-uprent_refresh";
 const testToken = "x".repeat(43);
 const testPassword = "a long test password";
 
-function testHarness(input: PlanningInput = structuredClone(demoInput)) {
+function testHarness(
+  input: PlanningInput = structuredClone(demoInput),
+  reserve: (count: number) => Promise<boolean> = async () => true,
+) {
   const runs = new Map<string, SavedRun>();
+  const googleRequests: GoogleUsageSnapshot["requests"] = [];
+  const photos = new Map<string, VehiclePhoto>();
+  const drivers: Driver[] = [];
   let nextOrder = input.orders.length + 1;
   function findIndex<T extends { code: string }>(records: T[], code: string) {
     const index = records.findIndex((record) => record.code === code);
@@ -60,6 +79,35 @@ function testHarness(input: PlanningInput = structuredClone(demoInput)) {
     return { ...order, machine, pickupLocation, deliveryLocation };
   }
   const repository: PlanningRepository = {
+    async reserveGoogleSolve(request) {
+      if (!(await reserve(request.shipmentCount))) return null;
+      const id = randomUUID();
+      googleRequests.push({
+        ...request,
+        id,
+        createdAt: new Date().toISOString(),
+        outcome: "PENDING",
+        run: null,
+      });
+      return id;
+    },
+    async finishGoogleSolve(id, outcome) {
+      const request = googleRequests.find((request) => request.id === id);
+      if (request) request.outcome = outcome;
+    },
+    async readGoogleUsage(month) {
+      const requests = googleRequests.filter(
+        (entry) => googleBillingMonth(new Date(entry.createdAt)) === month,
+      );
+      return {
+        months: [],
+        requests,
+        reservedShipments: requests.reduce(
+          (total, entry) => total + entry.shipmentCount,
+          0,
+        ),
+      };
+    },
     async readCatalog() {
       return { input, references: { vehicles: {}, locations: {}, orders: {} } };
     },
@@ -78,6 +126,31 @@ function testHarness(input: PlanningInput = structuredClone(demoInput)) {
     async deleteVehicle(code) {
       input.vehicles.splice(findIndex(input.vehicles, code), 1);
     },
+    async getVehiclePhoto(code) {
+      return photos.get(code) ?? null;
+    },
+    async saveVehiclePhoto(code, photo) {
+      findIndex(input.vehicles, code);
+      photos.set(code, photo);
+    },
+    async deleteVehiclePhoto(code) {
+      photos.delete(code);
+    },
+    async listDrivers() {
+      return drivers;
+    },
+    async saveDriver(record, code) {
+      const previous =
+        code === undefined ? undefined : drivers[findIndex(drivers, code)];
+      return saveRecord(
+        drivers,
+        { drivingDate: null, drivingMinutes: 0, ...previous, ...record },
+        code,
+      );
+    },
+    async deleteDriver(code) {
+      drivers.splice(findIndex(drivers, code), 1);
+    },
     async saveMachine(record, code) {
       return saveRecord(input.machines, record, code);
     },
@@ -90,7 +163,7 @@ function testHarness(input: PlanningInput = structuredClone(demoInput)) {
     async deleteLocation(code) {
       input.locations.splice(findIndex(input.locations, code), 1);
     },
-    async saveRun(catalog, result, { name, plannedStartAt }) {
+    async saveRun(catalog, result, { name, plannedStartAt, googleSolveId }) {
       const run = structuredClone({
         ...result,
         id: randomUUID(),
@@ -100,6 +173,10 @@ function testHarness(input: PlanningInput = structuredClone(demoInput)) {
         input: catalog.input,
       });
       runs.set(run.id, run);
+      const request = googleRequests.find(
+        (entry) => entry.id === googleSolveId,
+      );
+      if (request) request.run = { id: run.id, name: run.name };
       return run;
     },
     async listRuns() {
@@ -208,6 +285,254 @@ function cookies(response: Response) {
 }
 
 describe("planning API", () => {
+  it("ranks Google plans by completed orders, active trucks and then road distance", () => {
+    const input = structuredClone(demoInput);
+    input.locations = input.locations.map((location, i) => ({
+      ...location,
+      latitude: 45 + i / 100,
+      longitude: 16,
+    }));
+    input.orders = input.orders.slice(0, 3);
+    const model = googleModel(input, "2026-11-25T08:00:00Z");
+    const [transition] = model.transitionAttributes;
+    for (const shipment of model.shipments) {
+      for (const visit of [...shipment.pickups, ...shipment.deliveries]) {
+        expect(visit.tags).toContain(transition.srcTag);
+        expect(visit.tags).toContain(transition.dstTag);
+      }
+    }
+    for (const vehicle of model.vehicles) {
+      expect(vehicle).not.toHaveProperty("startTags");
+      expect(vehicle).not.toHaveProperty("endTags");
+    }
+    function cost(visitsPerTruck: number[], skipped: number, roadKm: number) {
+      const betweenVisits = visitsPerTruck.reduce(
+        (count, visits) => count + Math.max(visits - 1, 0),
+        0,
+      );
+      return (
+        betweenVisits * transition.cost +
+        skipped * model.shipments[0].penaltyCost +
+        roadKm * model.vehicles[0].costPerKilometer
+      );
+    }
+    // One truck completes all three before any plan that skips a job.
+    expect(cost([6, 0], 0, 200)).toBeLessThan(cost([2, 2], 1, 50));
+    expect(cost([4, 2], 0, 210)).toBeLessThan(cost([6, 0], 0, 200));
+    expect(cost([2, 4], 0, 205)).toBeLessThan(cost([4, 2], 0, 210));
+  });
+  it("validates for free, reserves before solving and saves a Google preview without another remote call", async () => {
+    const reserve = vi.fn(async (count: number) => count === 1);
+    const input: PlanningInput = structuredClone(demoInput);
+    input.locations = input.locations.map((l, i) => ({
+      ...l,
+      latitude: 45 + i / 100,
+      longitude: 16 + i / 100,
+    }));
+    const { app } = testHarness(input, reserve);
+    const api = request
+      .agent(app)
+      .set({ ...secure, Cookie: `${accessCookie}=${testToken}` });
+    vi.stubEnv("GOOGLE_ROUTE_PROJECT_ID", "fixture-project");
+    vi.stubEnv("GOOGLE_ROUTE_ENABLE_SOLVE", "false");
+    vi.spyOn(GoogleAuth.prototype, "getAccessToken").mockResolvedValue(
+      "test-token",
+    );
+    const fetchMock = vi.fn(async (_url: string, init: RequestInit) => {
+      const payload = JSON.parse(String(init.body));
+      expect(payload.model.globalStartTime).toBe("2026-11-25T08:00:00.000Z");
+      expect(Date.parse(payload.model.globalEndTime) % 1000).toBe(0);
+      expect(payload.model.shipments).toHaveLength(1);
+      expect(payload.model.durationDistanceMatrices).toBeUndefined();
+      expect(payload.model.vehicles[0].startLocation).toEqual({
+        latitude: 45,
+        longitude: 16,
+      });
+      expect(payload.model.vehicles[0].endLocation).toEqual(
+        payload.model.vehicles[0].startLocation,
+      );
+      expect(payload.model.shipments[0].pickups[0].arrivalLocation).toEqual({
+        latitude: 45.01,
+        longitude: 16.01,
+      });
+      expect(payload.model.shipments[0].allowedVehicleIndices).toBeUndefined();
+      expect(payload.populatePolylines).toBe(
+        payload.solvingMode !== "VALIDATE_ONLY",
+      );
+      expect(payload.considerRoadTraffic).toBe(
+        payload.solvingMode !== "VALIDATE_ONLY",
+      );
+      expect(payload.model.vehicles[0]).not.toHaveProperty("heightM");
+      expect(payload.model.vehicles[0].travelDurationLimit.maxDuration).toBe(
+        "32400s",
+      );
+      expect(payload.model.shipments[0].loadDemands.kg.amount).toBe("800");
+      if (payload.solvingMode === "VALIDATE_ONLY")
+        return globalThis.Response.json({});
+      expect(reserve).toHaveBeenCalledWith(1);
+      return globalThis.Response.json({
+        metrics: { totalCost: 42 },
+        routes: [
+          {
+            vehicleEndTime: "2026-11-25T09:05:00Z",
+            hasTrafficInfeasibilities: true,
+            routePolyline: { points: "sample" },
+            visits: [
+              { isPickup: true, startTime: "2026-11-25T08:10:00Z" },
+              { startTime: "2026-11-25T08:35:00Z" },
+            ],
+            transitions: [
+              { travelDuration: "600s", travelDistanceMeters: 10000 },
+              { travelDuration: "420s", travelDistanceMeters: 4000 },
+              {
+                travelDuration: "600s",
+                travelDistanceMeters: 7000,
+                trafficInfoUnavailable: true,
+              },
+            ],
+          },
+        ],
+      });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const selection = {
+      provider: "google",
+      plannedStartAt: "2026-11-25T08:00:00.123Z",
+      orderCodes: ["N01"],
+      vehicleCodes: ["A"],
+    };
+    try {
+      await api
+        .post("/api/optimization-validations/google")
+        .send(selection)
+        .expect(200, { data: { valid: true } });
+      await api.post("/api/optimization-previews").send(selection).expect(503);
+      expect(reserve).not.toHaveBeenCalled();
+      vi.stubEnv("GOOGLE_ROUTE_ENABLE_SOLVE", "true");
+      await api
+        .post("/api/optimization-previews")
+        .send({ ...selection, orderCodes: ["N01", "N02"] })
+        .expect(429);
+      const preview = await api
+        .post("/api/optimization-previews")
+        .send(selection)
+        .expect(201);
+      const plan: SavedRun = preview.body.data;
+      expect(plan.algorithm).toBe("Google Route Optimization");
+      expect(preview.body.data.googleResponse).toMatchObject({
+        metrics: { totalCost: 42 },
+        routes: [{ routePolyline: { points: "sample" } }],
+      });
+      const opened = await api
+        .get(`/api/optimization-previews/${plan.id}`)
+        .expect(200);
+      expect(opened.body.data.googleResponse).toEqual(
+        preview.body.data.googleResponse,
+      );
+      expect(plan.routes[0]).toMatchObject({
+        drivingMinutes: 27,
+        elapsedMinutes: 67,
+        totalDistanceKm: 21,
+        completedOrderCount: 1,
+        roadPolyline: "sample",
+      });
+      expect(plan.routes[0].stops.map((s) => s.locationCode)).toEqual([
+        "L0",
+        "L1",
+        "L3",
+        "L0",
+      ]);
+      expect(plan.routes[0].stops[2].arrivalMinutes).toBe(37);
+      expect(plan.diagnostics.traffic).toEqual({
+        roadLegs: 3,
+        unavailableLegs: 1,
+        vehiclesAtRisk: ["A"],
+      });
+      const saved = await api
+        .post(`/api/optimization-previews/${plan.id}/save`)
+        .send({ name: "Google preview" })
+        .expect(201);
+      expect(saved.body.data.diagnostics.traffic).toEqual(
+        plan.diagnostics.traffic,
+      );
+      expect(saved.body.data).not.toHaveProperty("googleResponse");
+      const usage = await api.get("/api/google-analytics").expect(200);
+      expect(usage.body.data.reservedShipments).toBe(1);
+      expect(usage.body.data.requests).toHaveLength(1);
+      expect(usage.body.data.requests[0]).toMatchObject({
+        outcome: "COMPLETED",
+        shipmentCount: 1,
+        estimatedCostCents: 0,
+        afterFreeCents: 1,
+        run: { id: saved.body.data.id, name: "Google preview" },
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.restoreAllMocks();
+      vi.unstubAllEnvs();
+      vi.unstubAllGlobals();
+    }
+  });
+  it("estimates Google costs by SKU after the free allowance and separates unknown outcomes", () => {
+    const month = "2026-11";
+    const base = {
+      id: "1",
+      createdAt: "2026-11-26T09:00:00Z",
+      vehicleCount: 2,
+      shipmentCount: 1000,
+      estimatedUnits: 1000,
+      outcome: "COMPLETED" as const,
+      run: null,
+    };
+    const data = summarizeGoogleUsage(month, {
+      months: [month],
+      reservedShipments: 1013,
+      requests: [
+        base,
+        { ...base, id: "2", shipmentCount: 5, estimatedUnits: 5 },
+        {
+          ...base,
+          id: "3",
+          shipmentCount: 5,
+          estimatedUnits: 5,
+          outcome: "UNKNOWN",
+        },
+      ],
+    });
+    expect(data.estimatedCostCents).toBe(15);
+    expect(data.untrackedShipments).toBe(3);
+    expect(
+      data.requests.map(({ estimatedCostCents }) => estimatedCostCents),
+    ).toEqual([null, 15, 0]);
+  });
+
+  it("requires GPS for Google planning before submitting a model", async () => {
+    const res = await setup()
+      .post("/api/optimization-validations/google")
+      .send({ orderCodes: ["N01"], vehicleCodes: ["A"] })
+      .expect(422);
+    expect(res.body.error.code).toBe("MISSING_GPS");
+  });
+  it("stores geographic locations and rejects incomplete or out-of-range coordinates", async () => {
+    const api = setup();
+    const location = {
+      code: "GPS",
+      name: "Test GPS",
+      latitude: 45.76,
+      longitude: 15.9,
+      isBase: false,
+    };
+    await api
+      .post("/api/locations")
+      .send({ ...location, latitude: 91 })
+      .expect(400);
+    await api
+      .post("/api/locations")
+      .send({ ...location, longitude: null })
+      .expect(400);
+    const res = await api.post("/api/locations").send(location).expect(201);
+    expect(res.body.data).toMatchObject(location);
+  });
   it("answers the health check", async () => {
     await setup()
       .get("/api/health")
@@ -457,6 +782,45 @@ describe("planning API", () => {
     );
   });
 
+  it("creates a driver from daily availability and preserves older driving records on shift edits", async () => {
+    const api = setup();
+    const driver = {
+      code: "V01",
+      name: "Test Driver",
+      shiftStart: "07:00",
+      shiftEnd: "16:00",
+      drivingDate: "2026-11-26",
+      drivingMinutes: 120,
+    };
+    await api
+      .post("/api/drivers")
+      .send({ ...driver, shiftStart: "25:00" })
+      .expect(400);
+    await api
+      .post("/api/drivers")
+      .send({ ...driver, drivingDate: "2026-02-30" })
+      .expect(400);
+    const { drivingDate, drivingMinutes, ...availability } = driver;
+    await api
+      .post("/api/drivers")
+      .send(availability)
+      .expect(201, {
+        data: { ...availability, drivingDate: null, drivingMinutes: 0 },
+      });
+    await api
+      .put("/api/drivers/V01")
+      .send({ ...availability, drivingDate, drivingMinutes })
+      .expect(200, { data: driver });
+    const updated = { ...driver, shiftEnd: "17:00" };
+    await api
+      .put("/api/drivers/V01")
+      .send({ ...availability, shiftEnd: "17:00" })
+      .expect(200, { data: updated });
+    await api.get("/api/drivers/V01").expect(200, { data: updated });
+    await api.delete("/api/drivers/V01").expect(200, { data: null });
+    await api.get("/api/drivers/V01").expect(404);
+  });
+
   it("creates, reads, updates, and deletes catalog records", async () => {
     const api = setup();
     const machine = { code: "M99", weightKg: 900 };
@@ -508,6 +872,256 @@ describe("planning API", () => {
     await api.get("/api/locations/L99").expect(404);
   });
 
+  it("rejects a 500 m vehicle on write and before Google planning", async () => {
+    const input = structuredClone(demoInput);
+    const vehicle = { ...input.vehicles[0], lengthM: 500 };
+    input.vehicles[0] = vehicle;
+    const api = setup(input);
+    await api.post("/api/vehicles").send(vehicle).expect(400);
+    await api.put(`/api/vehicles/${vehicle.code}`).send(vehicle).expect(400);
+    const rejected = await api
+      .post("/api/optimization-previews")
+      .send({ provider: "google", vehicleCodes: [vehicle.code] })
+      .expect(422);
+    expect(rejected.body.error.code).toBe("VEHICLE_LENGTH_LIMIT");
+  });
+
+  it("sends driver shifts, a driving limit within the availability window, costs, breaks and compatibility to Google", () => {
+    const input = structuredClone(demoInput);
+    input.orders = input.orders.slice(0, 1);
+    input.locations = input.locations.map((location) => ({
+      ...location,
+      latitude: 45 + location.xKm / 100,
+      longitude: 16 + location.yKm / 100,
+    }));
+    const machine = input.machines.find(
+      (candidate) => candidate.code === input.orders[0].machineCode,
+    )!;
+    machine.transportLengthM = 5;
+    machine.requiredEquipment = ["winch"];
+    input.vehicles[0] = {
+      ...input.vehicles[0],
+      driverCode: "D01",
+      platformLengthM: 6,
+      equipment: ["winch"],
+      costPerKm: 2,
+      costPerHour: 40,
+      availableFrom: "07:30",
+      availableUntil: "17:00",
+      breakAfterDrivingMinutes: 270,
+      breakMinutes: 45,
+    };
+    const start = "2026-11-26T06:00:00Z";
+    const fleet = googleFleet(input, start, [
+      {
+        code: "D01",
+        name: "Driver",
+        shiftStart: "08:00",
+        shiftEnd: "15:00",
+        drivingDate: "2026-11-26",
+        drivingMinutes: 120,
+      },
+    ]);
+    const model = googleModel(input, start, fleet);
+    expect(model.globalEndTime).toBe("2026-11-26T14:00:00.000Z");
+    expect(model.vehicles[0]).toMatchObject({
+      startTimeWindows: [
+        {
+          startTime: "2026-11-26T07:00:00.000Z",
+          endTime: "2026-11-26T07:00:00.000Z",
+        },
+      ],
+      endTimeWindows: [
+        {
+          startTime: "2026-11-26T07:00:00.000Z",
+          endTime: "2026-11-26T14:00:00.000Z",
+        },
+      ],
+      travelDurationLimit: { maxDuration: "25200s" },
+      breakRule: {
+        frequencyConstraints: [
+          { minBreakDuration: "2700s", maxInterBreakDuration: "16200s" },
+        ],
+      },
+      costPerKilometer: 2 / 40,
+      costPerHour: 1,
+    });
+    expect(model.shipments[0].allowedVehicleIndices).toEqual([0]);
+    machine.transportLengthM = 7;
+    expect(googleModel(input, start, fleet).shipments[0]).toMatchObject({
+      ignore: true,
+    });
+  });
+
+  it("selects an available driver and reports alternatives for the whole route", () => {
+    const input = structuredClone(demoInput);
+    input.vehicles = [
+      {
+        ...input.vehicles[0],
+        driverCodes: ["spent", "primary", "backup", "ends-early"],
+      },
+    ];
+    input.orders = input.orders.slice(0, 1);
+    const start = "2026-11-26T07:00:00Z";
+    const driver = {
+      code: "primary",
+      name: "Primary",
+      shiftStart: "08:00",
+      shiftEnd: "18:00",
+      drivingDate: "2026-11-26",
+      drivingMinutes: 0,
+    };
+    const fleet = googleFleet(input, start, [
+      {
+        ...driver,
+        code: "spent",
+        name: "Recorded Driver",
+        drivingMinutes: 540,
+      },
+      driver,
+      {
+        ...driver,
+        code: "backup",
+        name: "Backup",
+        shiftEnd: "16:00",
+        drivingMinutes: 300,
+      },
+      { ...driver, code: "ends-early", shiftEnd: "09:00" },
+    ]);
+    expect(fleet[0].selected?.code).toBe("primary");
+    const result = googleResult(
+      input,
+      DEFAULT_SETTINGS,
+      {
+        routes: [
+          {
+            vehicleStartTime: start,
+            vehicleEndTime: "2026-11-26T08:30:00Z",
+            visits: [
+              { isPickup: true, startTime: "2026-11-26T07:10:00Z" },
+              { startTime: "2026-11-26T07:50:00Z" },
+            ],
+            transitions: Array.from({ length: 3 }, () => ({
+              travelDuration: "600s",
+              travelDistanceMeters: 10000,
+            })),
+          },
+        ],
+      },
+      start,
+      fleet,
+    );
+    expect(result.diagnostics.driverAvailability).toEqual([
+      {
+        vehicleCode: input.vehicles[0].code,
+        assignedCount: 4,
+        selected: { code: "primary", name: "Primary" },
+        alternatives: [
+          { code: "spent", name: "Recorded Driver" },
+          { code: "backup", name: "Backup" },
+        ],
+      },
+    ]);
+  });
+
+  it("assigns distinct drivers across vehicles with overlapping driver lists", () => {
+    const input = structuredClone(demoInput);
+    const [a, b] = input.vehicles;
+    input.vehicles = [
+      { ...a, driverCodes: ["D1", "D2"] },
+      { ...b, driverCodes: ["D1", "D3"] },
+      { ...b, code: "C", driverCodes: ["D1", "D3"] },
+    ];
+    const drivers = ["D1", "D2", "D3"].map((code) => ({
+      code,
+      name: code,
+      shiftStart: "07:00",
+      shiftEnd: "17:00",
+      drivingMinutes: 0,
+    }));
+    const start = "2026-11-26T07:00:00Z";
+    const fleet = googleFleet(input, start, drivers);
+    expect(fleet.map(({ selected }) => selected?.code)).toEqual([
+      "D2",
+      "D3",
+      "D1",
+    ]);
+
+    const oneAvailable = googleFleet(input, start, drivers.slice(0, 1));
+    expect(oneAvailable.filter(({ available }) => available)).toHaveLength(1);
+    expect(
+      oneAvailable.filter(({ selected }) => selected?.code === "D1"),
+    ).toHaveLength(1);
+  });
+
+  it("rejects Google planning before calling Google if none of the assigned drivers are available", async () => {
+    const input = structuredClone(demoInput);
+    input.locations = input.locations.map((location) => ({
+      ...location,
+      latitude: 45 + location.xKm / 100,
+      longitude: 16 + location.yKm / 100,
+    }));
+    input.vehicles[0].driverCodes = ["V01", "V02"];
+    const api = setup(input);
+    const driver = {
+      code: "V01",
+      name: "Driver",
+      shiftStart: "08:00",
+      shiftEnd: "09:30",
+      drivingDate: "2026-11-26",
+      drivingMinutes: 540,
+    };
+    await api.post("/api/drivers").send(driver).expect(201);
+    await api
+      .post("/api/drivers")
+      .send({ ...driver, code: "V02", drivingMinutes: 0, shiftEnd: "09:00" })
+      .expect(201);
+    const selection = {
+      provider: "google",
+      plannedStartAt: "2026-11-26T09:00:00Z",
+    };
+    const response = await api
+      .post("/api/optimization-previews")
+      .send(selection)
+      .expect(422);
+    expect(response.body.error.code).toBe("NO_AVAILABLE_DRIVERS");
+    await api
+      .post("/api/optimization-validations/google")
+      .send(selection)
+      .expect(422);
+  });
+
+  it("stores and removes local vehicle photos, rejecting nonlocal requests and invalid files", async () => {
+    const api = setup();
+    const path = "/api/vehicles/A/photo";
+    const photo = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/aS4AAAAASUVORK5CYII=",
+      "base64",
+    );
+    await api.get(path).set("Host", "example.test").expect(404);
+    await api.get(path).set("Host", "localhost").expect(404);
+    await api
+      .put(path)
+      .set("Host", "localhost")
+      .set("Content-Type", "image/png")
+      .send(Buffer.from("not an image"))
+      .expect(415);
+    await api
+      .put(path)
+      .set("Host", "localhost")
+      .set("Content-Type", "image/png")
+      .send(photo)
+      .expect(200, { data: null });
+    const saved = await api
+      .get(path)
+      .set("Host", "localhost")
+      .expect("Content-Type", "image/png")
+      .expect(200);
+    expect(saved.body).toEqual(photo);
+    await api.delete(path).set("Host", "localhost").expect(200, { data: null });
+    await api.get(path).set("Host", "localhost").expect(404);
+  });
+
   it("manages vehicles and preserves their details in saved plans", async () => {
     const input = structuredClone(demoInput);
     input.vehicles = [];
@@ -515,6 +1129,7 @@ describe("planning API", () => {
     const vehicle = {
       code: "V99",
       name: "Novo vozilo",
+      heightM: 3.25,
       maxPayloadKg: 8000,
       maxMachineCount: 2,
     };
@@ -527,7 +1142,16 @@ describe("planning API", () => {
       .send(vehicle)
       .expect(201, { data: vehicle });
     await api.get("/api/vehicles/V99").expect(200, { data: vehicle });
-    const edited = { ...vehicle, code: "V100", maxPayloadKg: 9500 };
+    await api
+      .put("/api/vehicles/V99")
+      .send({ ...vehicle, heightM: 0 })
+      .expect(400);
+    const edited = {
+      ...vehicle,
+      code: "V100",
+      maxPayloadKg: 9500,
+      heightM: 3.9,
+    };
     await api
       .put("/api/vehicles/V99")
       .send(edited)
@@ -723,5 +1347,69 @@ describe("authentication API", () => {
       await api.post("/api/auth/login").send({}).expect(400);
     }
     await api.post("/api/auth/login").send({}).expect(429);
+  });
+});
+
+describe("native session and planning API", () => {
+  it("rotates bearer sessions and shares saved results with the web client", async () => {
+    const app = testHarness().app;
+    const native = request(app);
+    const tls = { "X-Forwarded-Proto": "https" };
+    await native.get("/api/mobile/vehicles").expect(403);
+    await native
+      .get("/api/mobile/vehicles")
+      .set(tls)
+      .set("Cookie", accessCookie + "=" + testToken)
+      .expect(401);
+
+    const login = await native
+      .post("/api/mobile/auth/register")
+      .set(tls)
+      .send({ username: "mobile-driver", password: testPassword })
+      .expect(201);
+    expect(login.get("Set-Cookie")).toBeUndefined();
+    const first = login.body.data as { access: string; refresh: string };
+    const refreshed = await native
+      .post("/api/mobile/auth/refresh")
+      .set(tls)
+      .send({ refresh: first.refresh })
+      .expect(200);
+    const tokens = refreshed.body.data as typeof first;
+    const authorize = { ...tls, Authorization: "Bearer " + tokens.access };
+    await native
+      .get("/api/mobile/auth/me")
+      .set(tls)
+      .set("Authorization", "Bearer " + first.access)
+      .expect(401);
+    await native.get("/api/vehicles").set(authorize).expect(401);
+    const catalog = await native
+      .get("/api/mobile/vehicles")
+      .set(authorize)
+      .expect(200);
+    expect(catalog.body.data).toEqual(demoInput.vehicles);
+    const preview = await native
+      .post("/api/mobile/optimization-previews")
+      .set(authorize)
+      .send({ orderCodes: ["N01"], vehicleCodes: ["A"] })
+      .expect(201);
+    expect(preview.body.data.completedOrderCount).toBe(1);
+    const saved = await native
+      .post(
+        "/api/mobile/optimization-previews/" + preview.body.data.id + "/save",
+      )
+      .set(authorize)
+      .send({ name: "Mobile plan" })
+      .expect(201);
+    await native
+      .get("/api/optimization-runs/" + saved.body.data.id)
+      .set(secure)
+      .set("Cookie", accessCookie + "=" + testToken)
+      .expect(200);
+    await native
+      .post("/api/mobile/auth/logout")
+      .set(authorize)
+      .send({ refresh: tokens.refresh })
+      .expect(200);
+    await native.get("/api/mobile/vehicles").set(authorize).expect(401);
   });
 });

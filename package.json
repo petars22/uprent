@@ -6,24 +6,22 @@
   "engines": {
     "node": "^22.18 || ^24.11 || ^26.0"
   },
-  "workspaces": [
-    "apps/*",
-    "packages/*"
-  ],
   "scripts": {
-    "postinstall": "npm run db:generate",
+    "postinstall": "pnpm run db:generate",
     "db:up": "docker compose up -d --wait postgres",
-    "db:generate": "npm run generate -w @up-rent/database",
-    "db:migrate": "npm run migrate -w @up-rent/database",
-    "db:seed": "npm run seed -w @up-rent/database",
-    "db:seed:admin": "npm run seed:admin -w @up-rent/database",
-    "dev": "concurrently -k -n api,web \"npm run dev -w @up-rent/api\" \"npm run dev -w @up-rent/web\"",
+    "db:generate": "pnpm --filter @up-rent/database run generate",
+    "db:migrate": "pnpm --filter @up-rent/database run migrate",
+    "db:seed": "pnpm --filter @up-rent/database run seed",
+    "db:seed:admin": "pnpm --filter @up-rent/database run seed:admin",
+    "dev": "concurrently -k -n api,web \"pnpm --filter @up-rent/api dev\" \"pnpm --filter @up-rent/web dev\"",
+    "dev:all": "concurrently -k --raw \"pnpm --filter @up-rent/api dev\" \"pnpm --filter @up-rent/web dev\" \"pnpm dev:mobile\"",
     "test": "vitest run",
-    "typecheck": "npm run typecheck --workspaces",
+    "typecheck": "pnpm -r run typecheck",
     "lint": "eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "build": "npm run build -w @up-rent/api && npm run build -w @up-rent/web"
+    "build": "pnpm --filter @up-rent/api build && pnpm --filter @up-rent/web build",
+    "dev:mobile": "pnpm --filter @up-rent/mobile start"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
@@ -38,9 +36,5 @@
     "typescript-eslint": "^8.73.0",
     "vitest": "^5.1.1"
   },
-  "overrides": {
-    "@prisma/config": {
-      "effect": "3.22.5"
-    }
-  }
+  "packageManager": "pnpm@10.33.0"
 }

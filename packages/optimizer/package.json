@@ -8,6 +8,6 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@up-rent/shared": "0.1.0"
+    "@up-rent/shared": "workspace:*"
   }
 }

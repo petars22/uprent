@@ -25,6 +25,7 @@ const HistoryRoute = lazy(() =>
     default: HistoryRoute,
   })),
 );
+const AnalyticsRoute = lazy(() => import("./analytics-route"));
 const ResultsRoute = lazy(() =>
   import("./results-route").then(({ ResultsRoute }) => ({
     default: ResultsRoute,
@@ -114,6 +115,7 @@ export function AppRoutes() {
           <Route path={plannerSegments.runPattern} element={<ResultsRoute />} />
         </Route>
         <Route path={paths.history} element={<HistoryRoute />} />
+        <Route path={paths.analytics} element={<AnalyticsRoute />} />
       </Route>
       <Route path="*" element={<Navigate to={paths.overview} replace />} />
     </Routes>

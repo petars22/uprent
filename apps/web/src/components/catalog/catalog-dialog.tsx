@@ -42,6 +42,8 @@ export function CatalogDialog<T extends object>({
       await client.invalidateQueries({ queryKey: [resource] });
       if (resource === "machines" || resource === "locations")
         await client.invalidateQueries({ queryKey: ["orders"] });
+      if (resource === "drivers")
+        await client.invalidateQueries({ queryKey: ["vehicles"] });
       void message.success(destructive ? t("deleted") : t("saved"));
       setOpen(false);
     },

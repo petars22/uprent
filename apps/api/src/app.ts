@@ -1,6 +1,8 @@
 import express, { Router } from "express";
+import { readFile } from "node:fs/promises";
 import { z } from "zod";
 import {
+  driverWriteSchema,
   locationWriteSchema,
   machineWriteSchema,
   newOrderSchema,
@@ -9,11 +11,23 @@ import {
   vehicleWriteSchema,
 } from "@up-rent/shared";
 import { ApiError, handleError } from "./middleware/errors.js";
-import { authRouter, requireAuth, secureRequests } from "./middleware/auth.js";
+import {
+  authRouter,
+  credentialRateLimit,
+  nativeAuthRouter,
+  requireAuth,
+  requireNativeAuth,
+  secureRequests,
+} from "./middleware/auth.js";
 import type { AuthRepository } from "./repositories/auth.js";
 import type { PlanningRepository } from "./repositories/planning.js";
 import { authService } from "./services/auth.js";
 import { planningService } from "./services/planning.js";
+import { vehiclePhotoRoutes } from "./routes/vehicle-photos.js";
+import {
+  googleBillingMonth,
+  summarizeGoogleUsage,
+} from "./services/google-analytics.js";
 
 function catalogRoutes<T, Item extends { code: string }>(
   api: Router,
@@ -51,6 +65,7 @@ export function createApp(
   repository: PlanningRepository,
   authRepository: AuthRepository,
   allowedOrigins = ["https://localhost:5173", "https://localhost:4173"],
+  mobileDevHost?: string,
 ) {
   const app = express();
   const api = Router();
@@ -62,12 +77,62 @@ export function createApp(
   api.get("/health", (_request, response) => {
     response.json({ data: { status: "ok" } });
   });
-  api.use(secureRequests(allowedOrigins));
-  api.use(express.json({ limit: "16kb" }));
-  api.use("/auth", authRouter(auth));
-  api.use(requireAuth(auth));
+  const planning = Router();
+  planning.get("/google-analytics", async (request, response) => {
+    const month =
+      z
+        .string()
+        .regex(/^\d{4}-(0[1-9]|1[0-2])$/)
+        .optional()
+        .parse(request.query.month) ?? googleBillingMonth();
+    response.json({
+      data: summarizeGoogleUsage(
+        month,
+        await repository.readGoogleUsage(month),
+      ),
+    });
+  });
+  api.get("/google-map", async (request, response) => {
+    const lang = request.query.lang === "en" ? "en" : "hr";
+    const key = process.env.GOOGLE_MAPS_BROWSER_KEY;
+    response.set("Cache-Control", "no-store");
+    response.set(
+      "Content-Security-Policy",
+      "frame-ancestors 'self' " + allowedOrigins.join(" "),
+    );
+    if (!key) {
+      response
+        .status(503)
+        .type("text")
+        .send(
+          lang === "hr"
+            ? "Postavite GOOGLE_MAPS_BROWSER_KEY na poslužitelju."
+            : "Set GOOGLE_MAPS_BROWSER_KEY on the server.",
+        );
+      return;
+    }
+    const page = await readFile(
+      new URL("../public/google-map.html", import.meta.url),
+      "utf8",
+    );
+    response
+      .type("html")
+      .send(
+        page
+          .replace("__KEY__", encodeURIComponent(key))
+          .replaceAll("__LANG__", lang),
+      );
+  });
   catalogRoutes(
-    api,
+    planning,
+    "/drivers",
+    repository.listDrivers,
+    driverWriteSchema,
+    repository.saveDriver,
+    repository.deleteDriver,
+  );
+  catalogRoutes(
+    planning,
     "/vehicles",
     async () => (await service.catalog()).vehicles,
     vehicleWriteSchema,
@@ -75,7 +140,7 @@ export function createApp(
     repository.deleteVehicle,
   );
   catalogRoutes(
-    api,
+    planning,
     "/machines",
     async () => (await service.catalog()).machines,
     machineWriteSchema,
@@ -83,7 +148,7 @@ export function createApp(
     repository.deleteMachine,
   );
   catalogRoutes(
-    api,
+    planning,
     "/locations",
     async () => (await service.catalog()).locations,
     locationWriteSchema,
@@ -91,61 +156,91 @@ export function createApp(
     repository.deleteLocation,
   );
   catalogRoutes(
-    api,
+    planning,
     "/orders",
     service.orders,
     newOrderSchema,
     service.saveOrder,
     repository.deleteOrder,
   );
-  api.get("/optimization-runs", async (_request, response) => {
+  planning.get("/optimization-runs", async (_request, response) => {
     response.json({ data: await service.listRuns() });
   });
-  api.get("/optimization-runs/:id", async (request, response) => {
+  planning.get("/optimization-runs/:id", async (request, response) => {
     const id = z.uuid().parse(request.params.id);
     response.json({ data: await service.getRun(id) });
   });
-  api.delete("/optimization-runs/:id", async (request, response) => {
+  planning.delete("/optimization-runs/:id", async (request, response) => {
     const id = z.uuid().parse(request.params.id);
     await service.deleteRun(id);
     response.json({ data: null });
   });
-  api.post("/optimization-runs", async (request, response) => {
-    const { orderCodes, vehicleCodes, plannedStartAt, ...settings } =
+  planning.post("/optimization-runs", async (request, response) => {
+    const { orderCodes, vehicleCodes, plannedStartAt, provider, ...settings } =
       optimizationRequestSchema.parse(
         request.body === undefined ? {} : request.body,
       );
     response.status(201).json({
       data: await service.createRun(settings, {
+        provider,
         orderCodes,
         vehicleCodes,
         plannedStartAt,
       }),
     });
   });
-  api.post("/optimization-previews", async (request, response) => {
-    const { orderCodes, vehicleCodes, plannedStartAt, ...settings } =
+  planning.post(
+    "/optimization-validations/google",
+    async (request, response) => {
+      response.json({
+        data: await service.validateGoogle(
+          optimizationRequestSchema.parse(request.body),
+        ),
+      });
+    },
+  );
+  planning.post("/optimization-previews", async (request, response) => {
+    const { orderCodes, vehicleCodes, plannedStartAt, provider, ...settings } =
       optimizationRequestSchema.parse(
         request.body === undefined ? {} : request.body,
       );
     const preview = await service.createPreview(
       response.locals.userId,
       settings,
-      { orderCodes, vehicleCodes, plannedStartAt },
+      { orderCodes, vehicleCodes, plannedStartAt, provider },
     );
     response.status(201).json({ data: preview });
   });
-  api.get("/optimization-previews/:id", (request, response) => {
+  planning.get("/optimization-previews/:id", (request, response) => {
     const id = z.uuid().parse(request.params.id);
     response.json({ data: service.getPreview(response.locals.userId, id) });
   });
-  api.post("/optimization-previews/:id/save", async (request, response) => {
-    const id = z.uuid().parse(request.params.id);
-    const { name } = saveOptimizationSchema.parse(request.body);
-    const run = await service.savePreview(response.locals.userId, id, name);
-    response.status(201).json({ data: run });
-  });
+  planning.post(
+    "/optimization-previews/:id/save",
+    async (request, response) => {
+      const id = z.uuid().parse(request.params.id);
+      const { name } = saveOptimizationSchema.parse(request.body);
+      const run = await service.savePreview(response.locals.userId, id, name);
+      response.status(201).json({ data: run });
+    },
+  );
 
+  const credentials = credentialRateLimit();
+  const native = Router();
+  native.use(secureRequests(undefined, mobileDevHost));
+  native.use(express.json({ limit: "16kb" }));
+  native.use("/auth", nativeAuthRouter(auth, credentials));
+  native.use(requireNativeAuth(auth));
+  if (mobileDevHost) native.use(vehiclePhotoRoutes(repository, mobileDevHost));
+  native.use(planning);
+  native.use((_request, _response, next) =>
+    next(new ApiError(404, "NOT_FOUND", "Traženi endpoint nije pronađen.")),
+  );
+  api.use("/mobile", native);
+  api.use(secureRequests(allowedOrigins));
+  api.use(express.json({ limit: "16kb" }));
+  api.use("/auth", authRouter(auth, credentials));
+  api.use(requireAuth(auth), vehiclePhotoRoutes(repository), planning);
   app.use("/api", api);
   app.use((_request, _response, next) =>
     next(new ApiError(404, "NOT_FOUND", "Traženi endpoint nije pronađen.")),

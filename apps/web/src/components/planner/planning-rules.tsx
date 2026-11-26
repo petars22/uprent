@@ -4,7 +4,7 @@ import { Card } from "antd";
 import { Clock3, Gauge, PackageCheck } from "lucide-react";
 import { Trans, useTranslation } from "react-i18next";
 
-export function PlanningRules() {
+export function PlanningRules({ road = false }: { road?: boolean }) {
   const { t } = useTranslation();
   return (
     <Card title={<h2>{t("planningRules")}</h2>}>
@@ -13,7 +13,7 @@ export function PlanningRules() {
           <Gauge className="size-5 shrink-0 text-emphasis" aria-hidden />
           <span>
             <Trans
-              i18nKey="drivingRule"
+              i18nKey={road ? "roadDrivingRule" : "drivingRule"}
               values={{
                 speed: count(DEFAULT_RULES.averageSpeedKmh),
                 hours: count(DEFAULT_RULES.maxDrivingMinutes / 60),

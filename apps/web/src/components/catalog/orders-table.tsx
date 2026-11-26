@@ -23,7 +23,11 @@ export function OrdersTable({
       <Table
         aria-label={t("transportOrders")}
         size="small"
-        pagination={false}
+        pagination={{
+          pageSize: 10,
+          hideOnSinglePage: true,
+          showSizeChanger: false,
+        }}
         scroll={{ x: "max-content" }}
         rowKey="code"
         dataSource={orders}

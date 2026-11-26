@@ -19,26 +19,132 @@ export interface AuthUser {
 }
 
 const code = z.string().min(1);
+const clockTime = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
+const dailyMinutes = z.int().min(0).max(1440);
+export const vehicleEquipment = ["ramp", "winch", "lowLoader"] as const;
+export const vehicleNumericFields = [
+  "heightM",
+  "widthM",
+  "lengthM",
+  "loadedWeightKg",
+  "platformLengthM",
+  "platformWidthM",
+  "breakAfterDrivingMinutes",
+  "breakMinutes",
+  "costPerKm",
+  "costPerHour",
+] as const;
+export const vehicleTimeFields = ["availableFrom", "availableUntil"] as const;
+export const VEHICLE_LENGTH_LIMIT_M = 100;
+export const MAX_VEHICLE_PHOTO_BYTES = 5 * 1024 * 1024;
+export const GOOGLE_APP_SHIPMENT_LIMIT = 900;
+
+export type GoogleSolveOutcome =
+  "PENDING" | "COMPLETED" | "REJECTED" | "UNKNOWN";
+export interface GoogleAnalytics {
+  month: string;
+  months: string[];
+  appLimit: number;
+  reservedShipments: number;
+  untrackedShipments: number;
+  estimatedCostCents: number;
+  rates: {
+    sku: "single" | "fleet";
+    freeShipments: number;
+    centsPerShipment: number;
+    trackedUnits: number;
+  }[];
+  requests: {
+    id: string;
+    createdAt: string;
+    vehicleCount: number;
+    shipmentCount: number;
+    estimatedUnits: number;
+    outcome: GoogleSolveOutcome;
+    estimatedCostCents: number | null;
+    afterFreeCents: number | null;
+    run: { id: string; name: string | null } | null;
+  }[];
+}
 export const vehicleSchema = z.object({
   code,
   name: z.string().min(1),
+  driverCode: z.string().trim().min(1).max(100).nullish(),
+  driverCodes: z.array(z.string().trim().min(1).max(100)).optional(),
+  photoUpdatedAt: z.iso.datetime().optional(),
+  heightM: z.number().positive().nullish(),
+  widthM: z.number().positive().nullish(),
+  lengthM: z.number().positive().nullish(),
+  loadedWeightKg: z.int().positive().max(2_147_483_647).nullish(),
+  platformLengthM: z.number().positive().nullish(),
+  platformWidthM: z.number().positive().nullish(),
+  equipment: z
+    .array(z.enum(vehicleEquipment))
+    .max(vehicleEquipment.length)
+    .optional(),
+  availableFrom: clockTime.nullish(),
+  availableUntil: clockTime.nullish(),
+  breakAfterDrivingMinutes: dailyMinutes.positive().nullish(),
+  breakMinutes: dailyMinutes.positive().nullish(),
+  costPerKm: z.number().nonnegative().nullish(),
+  costPerHour: z.number().nonnegative().nullish(),
   maxPayloadKg: z.int().positive(),
   maxMachineCount: z.int().positive(),
 });
 export const vehicleWriteSchema = vehicleSchema
+  .omit({ photoUpdatedAt: true })
   .extend({
     code: z.string().trim().min(1).max(100),
     name: z.string().trim().min(1).max(200),
+    lengthM: z.number().positive().max(VEHICLE_LENGTH_LIMIT_M).nullish(),
+    driverCodes: z
+      .array(z.string().trim().min(1).max(100))
+      .refine((codes) => new Set(codes).size === codes.length)
+      .optional(),
     maxPayloadKg: z.int().positive().max(2_147_483_647),
     maxMachineCount: z.int().positive().max(2_147_483_647),
   })
   .strict();
-export const machineSchema = z.object({ code, weightKg: z.int().positive() });
+export function vehicleDriverCodes(
+  vehicle: Pick<Vehicle, "driverCode" | "driverCodes">,
+): string[] {
+  return (
+    vehicle.driverCodes ?? (vehicle.driverCode ? [vehicle.driverCode] : [])
+  );
+}
+export const driverSchema = z.object({
+  code: z.string().trim().min(1).max(100),
+  name: z.string().trim().min(1).max(200),
+  shiftStart: clockTime,
+  shiftEnd: clockTime,
+  drivingDate: z.iso.date().nullish(),
+  drivingMinutes: dailyMinutes,
+});
+export const driverWriteSchema = driverSchema
+  .extend({ drivingMinutes: dailyMinutes.optional() })
+  .strict()
+  .refine((driver) => !driver.drivingMinutes || driver.drivingDate != null, {
+    path: ["drivingDate"],
+  });
+export type Driver = z.infer<typeof driverSchema>;
+export type DriverWrite = z.infer<typeof driverWriteSchema>;
+export const machineSchema = z.object({
+  code,
+  weightKg: z.int().positive(),
+  transportLengthM: z.number().positive().max(VEHICLE_LENGTH_LIMIT_M).nullish(),
+  transportWidthM: z.number().positive().nullish(),
+  requiredEquipment: z
+    .array(z.enum(vehicleEquipment))
+    .max(vehicleEquipment.length)
+    .optional(),
+});
 export const locationSchema = z.object({
   code,
   name: z.string().min(1),
   xKm: z.number(),
   yKm: z.number(),
+  latitude: z.number().min(-90).max(90).nullish(),
+  longitude: z.number().min(-180).max(180).nullish(),
   isBase: z.boolean(),
 });
 export const machineWriteSchema = machineSchema
@@ -49,10 +155,28 @@ export const machineWriteSchema = machineSchema
   .strict();
 export const locationWriteSchema = locationSchema
   .extend({
+    xKm: z.number().optional(),
+    yKm: z.number().optional(),
     code: z.string().trim().min(1).max(100),
     name: z.string().trim().min(1).max(200),
   })
-  .strict();
+  .strict()
+  .refine(
+    (v) =>
+      (v.latitude == null) === (v.longitude == null) &&
+      (v.xKm == null) === (v.yKm == null) &&
+      (v.latitude != null || v.xKm != null),
+    { message: "Unesite par koordinata." },
+  )
+  .transform((v) => ({
+    ...v,
+    xKm:
+      v.xKm ??
+      (v.longitude! - 15.899704) *
+        111.32 *
+        Math.cos((45.760517 * Math.PI) / 180),
+    yKm: v.yKm ?? (v.latitude! - 45.760517) * 111.32,
+  }));
 export const orderSchema = z.object({
   code,
   machineCode: code,
@@ -97,17 +221,20 @@ export const optimizationSettingsSchema = z.strictObject({
   maxEvaluations: z.int().min(1).max(300_000).default(75_000),
 });
 export const optimizationRequestSchema = optimizationSettingsSchema.extend({
+  provider: z.enum(["local", "google"]).optional(),
   orderCodes: z.array(code).min(1).optional(),
   vehicleCodes: z.array(code).min(1).optional(),
   plannedStartAt: z.iso.datetime({ offset: true }).optional(),
 });
 export const MAX_OPTIMIZATION_NAME_LENGTH = 120;
+export const GOOGLE_ALGORITHM = "Google Route Optimization";
 export const saveOptimizationSchema = z.strictObject({
   name: z.string().trim().min(1).max(MAX_OPTIMIZATION_NAME_LENGTH),
 });
 export const DEFAULT_SETTINGS = optimizationSettingsSchema.parse({});
 
 export type Vehicle = z.infer<typeof vehicleSchema>;
+export type VehicleWrite = z.infer<typeof vehicleWriteSchema>;
 export type Machine = z.infer<typeof machineSchema>;
 export type Location = z.infer<typeof locationSchema>;
 type Coordinates = Pick<Location, "xKm" | "yKm">;
@@ -125,7 +252,7 @@ export type OptimizationOptions = Partial<OptimizationSettings>;
 export type OptimizationRequest = z.input<typeof optimizationRequestSchema>;
 export type OptimizationSelection = Pick<
   OptimizationRequest,
-  "orderCodes" | "vehicleCodes" | "plannedStartAt"
+  "orderCodes" | "vehicleCodes" | "plannedStartAt" | "provider"
 >;
 
 export interface OrderDetails extends TransportOrder {
@@ -137,7 +264,10 @@ export interface OrderDetails extends TransportOrder {
 export type ActionType = "PICKUP" | "DELIVERY";
 export type RunStatus = "COMPLETE" | "PARTIAL";
 export type UnassignedReason =
-  "VEHICLE_CAPACITY" | "DRIVING_LIMIT" | "NO_FEASIBLE_INSERTION";
+  | "VEHICLE_CAPACITY"
+  | "DRIVING_LIMIT"
+  | "NO_FEASIBLE_INSERTION"
+  | "VEHICLE_REQUIREMENTS";
 
 export interface StopAction {
   sequence: number;
@@ -158,6 +288,7 @@ export interface RouteStop {
 }
 
 export interface PlannedRoute {
+  roadPolyline?: string;
   vehicleCode: string;
   totalDistanceKm: number;
   drivingMinutes: number;
@@ -174,6 +305,18 @@ export interface UnassignedOrder {
 }
 
 export interface Diagnostics {
+  driverAvailability?: {
+    vehicleCode: string;
+    assignedCount: number;
+    driversOnOtherRoutes?: boolean;
+    selected?: { code: string; name: string };
+    alternatives: { code: string; name: string }[];
+  }[];
+  traffic?: {
+    roadLegs: number;
+    unavailableLegs: number;
+    vehiclesAtRisk: string[];
+  };
   initialDistanceKm: number;
   initialCompletedOrderCount: number;
   bestDistanceKm: number;
@@ -212,6 +355,8 @@ export type RunSummary = Pick<
 
 export type SavedRun = OptimizationResult &
   RunSummary & { input: PlanningInput };
+
+export type OptimizationPreview = SavedRun & { googleResponse?: unknown };
 
 export type ApiResponse<T> =
   { data: T } | { error: { code: string; message: string; details?: unknown } };

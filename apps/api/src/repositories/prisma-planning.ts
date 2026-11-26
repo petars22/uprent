@@ -1,6 +1,8 @@
 import { Prisma, type PrismaClient } from "@up-rent/database";
 import {
   DEFAULT_RULES,
+  GOOGLE_APP_SHIPMENT_LIMIT,
+  driverSchema,
   locationSchema,
   machineSchema,
   vehicleSchema,
@@ -13,6 +15,7 @@ import {
 } from "@up-rent/shared";
 import { ApiError } from "../middleware/errors.js";
 import type { CatalogSnapshot, PlanningRepository } from "./planning.js";
+import { googleBillingMonth } from "../services/google-analytics.js";
 
 const runInclude = {
   routes: {
@@ -29,6 +32,21 @@ const runInclude = {
 type RunRecord = Prisma.OptimizationRunGetPayload<{
   include: typeof runInclude;
 }>;
+
+const vehicleDriver = {
+  drivers: { select: { code: true }, orderBy: { code: "asc" } },
+  photo: { select: { updatedAt: true } },
+} as const;
+function catalogVehicle(
+  record: Prisma.VehicleGetPayload<{ include: typeof vehicleDriver }>,
+) {
+  return vehicleSchema.parse({
+    ...record,
+    driverCode: record.drivers[0]?.code ?? null,
+    driverCodes: record.drivers.map(({ code }) => code),
+    photoUpdatedAt: record.photo?.updatedAt.toISOString(),
+  });
+}
 
 function summary(
   run: Pick<
@@ -88,7 +106,11 @@ function detail(run: RunRecord): SavedRun {
         totalDistanceKm: route.totalDistanceTenths / 10,
         drivingMinutes: route.drivingMinutes,
         serviceMinutes: route.serviceMinutes,
-        elapsedMinutes: route.drivingMinutes + route.serviceMinutes,
+        elapsedMinutes:
+          (route.stops.length
+            ? route.stops.at(-1)!.departureMinutes -
+              route.stops[0].arrivalMinutes
+            : undefined) ?? route.drivingMinutes + route.serviceMinutes,
         completedOrderCount: route.completedOrderCount,
         stops: route.stops.map((stop) => ({
           sequence: stop.sequence,
@@ -218,12 +240,77 @@ export function prismaPlanningRepository(
   }
 
   return {
+    async reserveGoogleSolve(request) {
+      const count = request.shipmentCount;
+      if (
+        !Number.isSafeInteger(count) ||
+        count < 1 ||
+        count > GOOGLE_APP_SHIPMENT_LIMIT
+      )
+        return null;
+      const month = googleBillingMonth();
+      return database.$transaction(async (tx) => {
+        const changed = await tx.$executeRaw`
+        INSERT INTO "GoogleOptimizationUsage" ("month", "shipments")
+        VALUES (${month}, ${count})
+        ON CONFLICT ("month") DO UPDATE
+        SET "shipments" = "GoogleOptimizationUsage"."shipments" + EXCLUDED."shipments"
+        WHERE "GoogleOptimizationUsage"."shipments" + EXCLUDED."shipments" <= ${GOOGLE_APP_SHIPMENT_LIMIT}`;
+        if (changed !== 1) return null;
+        const { id } = await tx.googleOptimizationRequest.create({
+          data: { ...request, month },
+          select: { id: true },
+        });
+        return id;
+      });
+    },
+    async finishGoogleSolve(id, outcome) {
+      await database.googleOptimizationRequest.update({
+        where: { id },
+        data: { outcome },
+      });
+    },
+    async readGoogleUsage(month) {
+      const [usage, months, requests] = await database.$transaction(
+        [
+          database.googleOptimizationUsage.findUnique({ where: { month } }),
+          database.googleOptimizationUsage.findMany({
+            select: { month: true },
+            orderBy: { month: "desc" },
+            take: 24,
+          }),
+          database.googleOptimizationRequest.findMany({
+            where: { month },
+            orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+            select: {
+              id: true,
+              createdAt: true,
+              shipmentCount: true,
+              vehicleCount: true,
+              estimatedUnits: true,
+              outcome: true,
+              run: { select: { id: true, name: true } },
+            },
+          }),
+        ],
+        { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead },
+      );
+      return {
+        reservedShipments: usage?.shipments ?? 0,
+        months: months.map((row) => row.month),
+        requests: requests.map((request) => ({
+          ...request,
+          createdAt: request.createdAt.toISOString(),
+        })),
+      };
+    },
     async readCatalog() {
       const { vehicles, machines, locations, orders } =
         await database.$transaction(
           async (tx) => {
             const vehicles = await tx.vehicle.findMany({
               orderBy: { code: "asc" },
+              include: vehicleDriver,
             });
             const machines = await tx.machine.findMany({
               orderBy: { code: "asc" },
@@ -244,7 +331,7 @@ export function prismaPlanningRepository(
       );
       return {
         input: {
-          vehicles: vehicles.map((vehicle) => vehicleSchema.parse(vehicle)),
+          vehicles: vehicles.map(catalogVehicle),
           machines: machines.map((machine) => machineSchema.parse(machine)),
           locations: locations.map((location) =>
             locationSchema.parse(location),
@@ -278,16 +365,80 @@ export function prismaPlanningRepository(
         database.transportOrder.delete({ where: { code } }),
       );
     },
-    async saveVehicle(data, code) {
+    async saveVehicle({ driverCode, driverCodes, ...data }, code) {
       const vehicle = await writeCatalog(() =>
-        code === undefined
-          ? database.vehicle.create({ data })
-          : database.vehicle.update({ where: { code }, data }),
+        database.$transaction(async (tx) => {
+          const codes =
+            driverCodes ??
+            (driverCode === undefined
+              ? undefined
+              : driverCode
+                ? [driverCode]
+                : []);
+          const drivers = codes?.length
+            ? await tx.driver.findMany({
+                where: { code: { in: codes } },
+                select: { id: true },
+              })
+            : [];
+          if (codes && codes.length !== drivers.length)
+            throw new ApiError(422, "DRIVER_NOT_FOUND", "Vozač nije pronađen.");
+          const ids = drivers.map(({ id }) => ({ id }));
+          return code === undefined
+            ? tx.vehicle.create({
+                data: { ...data, drivers: { connect: ids } },
+                include: vehicleDriver,
+              })
+            : tx.vehicle.update({
+                where: { code },
+                data: {
+                  ...data,
+                  drivers: codes === undefined ? undefined : { set: ids },
+                },
+                include: vehicleDriver,
+              });
+        }, serializable),
       );
-      return vehicleSchema.parse(vehicle);
+      return catalogVehicle(vehicle);
     },
     async deleteVehicle(code) {
       await writeCatalog(() => database.vehicle.delete({ where: { code } }));
+    },
+    getVehiclePhoto(code) {
+      return database.vehiclePhoto.findFirst({
+        where: { vehicle: { code } },
+        select: { bytes: true, mimeType: true },
+      });
+    },
+    async saveVehiclePhoto(code, photo) {
+      await writeCatalog(() =>
+        database.vehicle.update({
+          where: { code },
+          data: { photo: { upsert: { create: photo, update: photo } } },
+        }),
+      );
+    },
+    async deleteVehiclePhoto(code) {
+      await database.vehiclePhoto.deleteMany({ where: { vehicle: { code } } });
+    },
+    async listDrivers() {
+      const records = await database.driver.findMany({
+        orderBy: { code: "asc" },
+      });
+      return records.map((record) => driverSchema.parse(record));
+    },
+    async saveDriver(data, code) {
+      const record = await writeCatalog(() =>
+        code === undefined
+          ? database.driver.create({
+              data: { ...data, drivingMinutes: data.drivingMinutes ?? 0 },
+            })
+          : database.driver.update({ where: { code }, data }),
+      );
+      return driverSchema.parse(record);
+    },
+    async deleteDriver(code) {
+      await writeCatalog(() => database.driver.delete({ where: { code } }));
     },
     async saveMachine(data, code) {
       const machine = await writeCatalog(() =>
@@ -335,6 +486,9 @@ export function prismaPlanningRepository(
           name: metadata.name,
           plannedStartAt: new Date(metadata.plannedStartAt),
           algorithm: result.algorithm,
+          googleRequest: metadata.googleSolveId
+            ? { connect: { id: metadata.googleSolveId } }
+            : undefined,
           status: result.status,
           totalDistanceTenths: Math.round(result.totalDistanceKm * 10),
           completedOrderCount: result.completedOrderCount,

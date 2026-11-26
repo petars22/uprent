@@ -1,10 +1,22 @@
-import { DEFAULT_RULES, type PlanningInput } from "./index.js";
+import { DEFAULT_RULES, type PlanningInput } from "./index";
 
 export const demoInput: PlanningInput = {
   rules: DEFAULT_RULES,
   vehicles: [
-    { code: "A", name: "Kamion A", maxPayloadKg: 3500, maxMachineCount: 2 },
-    { code: "B", name: "Kamion B", maxPayloadKg: 10000, maxMachineCount: 3 },
+    {
+      code: "A",
+      name: "Kamion A",
+      heightM: 3.2,
+      maxPayloadKg: 3500,
+      maxMachineCount: 2,
+    },
+    {
+      code: "B",
+      name: "Kamion B",
+      heightM: 3.85,
+      maxPayloadKg: 10000,
+      maxMachineCount: 3,
+    },
   ],
   machines: [800, 1300, 1800, 2400, 3100, 3900, 4800, 6100, 7500, 9400].map(
     (weightKg, index) => ({

@@ -4,12 +4,16 @@ Planer raspoređuje odabrane naloge za prijevoz strojeva na odabrane kamione i o
 
 - Dodaj, pregledaj, uredi i briši transportne naloge, strojeve, lokacije i vozila.
 - Odaberi naloge i kamione te pokreni planiranje odmah ili odaberi datum i vrijeme početka.
-- Pregledaj rute na interaktivnoj 2D karti sa zumiranjem, pomicanjem, prikazom udaljenosti i očekivanim završetkom svakog utovara i istovara.
+- Pregledaj stvarne lokacije i Googleove cestovne rute na Google karti. Lokalni model prikazuje se na 2D dijagramu. Odaberi lokaciju za vremena stajanja i očekivani završetak utovara ili istovara.
 - Pregledaj ili ponovno izračunaj nespremljeni plan. Pri spremanju mu zadaj naziv, a spremljeni plan otvori ili obriši u povijesti.
 - Izvezi PDF iz nespremljenog pregleda, spremljenog rezultata ili povijesti. Izvještaj uključuje rute, predviđena vremena i razloge za nedodijeljene naloge.
 - Biraj između hrvatskog i engleskog jezika te svijetlog i tamnog prikaza. Aplikacija pamti je li bočna navigacija na računalu otvorena ili sažeta.
 
 ## Kratak opis optimizacijske logike
+
+**Googleov način rada** koristi GPS koordinate i cestovnu mrežu. Prioriteti su redom broj izvršenih naloga, broj odabranih kamiona koji prevoze barem jedan stroj i najkraća ukupna kilometraža među takvim rasporedima.
+
+**Lokalni način rada** koristi sljedeću heuristiku.
 
 1. Algoritam iz koordinata računa euklidske udaljenosti i sastavlja nekoliko početnih rasporeda. Za svaki nalog traži izvediva mjesta za preuzimanje i isporuku u ruti istog kamiona. Prednost daje nalozima s manje izvedivih mogućnosti.
 2. Zatim pokušava poboljšati rasporede premještanjem i zamjenom naloga. Pri svakoj promjeni provjerava redoslijed preuzimanja i isporuke, nosivost, broj strojeva na vozilu i ograničenje od devet sati vožnje s povratkom u bazu.
@@ -19,9 +23,9 @@ Pretraga ima ograničen broj pokušaja. Algoritam vraća najbolje pronađeno rje
 
 ## Kako pokrenuti aplikaciju
 
-Za pokretanje koristi **Node.js 24.13.0** s npm-om i pokrenut PostgreSQL s bazom za aplikaciju. Projekt u `package.json` podržava Node.js **22.18+**, **24.11+** ili **26.0+** unutar tih glavnih verzija. Trenutačnu verziju provjeri naredbom `node --version`.
+Za pokretanje koristi Node.js 24 (najmanje 24.11), **pnpm 10.33.0** i pokrenut PostgreSQL s bazom za aplikaciju. Podržane verzije Node.js-a deklarirane su u `package.json`.
 
-Naredba `npm.cmd ci` instalira **React 19.3.1**, **React DOM 19.3.1**, **Vite 8.3.8** i ostale ovisnosti iz `package-lock.json`. Naredbe pokreni iz korijena projekta. Na macOS-u i Linuxu koristi `npm` umjesto `npm.cmd`.
+Naredba `pnpm install --frozen-lockfile` instalira ovisnosti iz `pnpm-lock.yaml`. Web koristi React 19.3.1 i Vite 8.3.8, a mobilna aplikacija Expo SDK 58, React Native 0.88 i React 19.3.0. Pokreni naredbe iz korijena projekta. Ako PowerShell blokira skriptu `pnpm`, koristi `pnpm.cmd`.
 
 ### Prvo pokretanje
 
@@ -38,36 +42,38 @@ Naredba `npm.cmd ci` instalira **React 19.3.1**, **React DOM 19.3.1**, **Vite 8.
 3. Instaliraj pakete, pripremi tablice i učitaj demo podatke.
 
    ```powershell
-   npm.cmd ci
-   npm.cmd run db:migrate
-   npm.cmd run db:seed
+   pnpm install --frozen-lockfile
+   pnpm run db:migrate
+   pnpm run db:seed
    ```
 
 ### Pokreni aplikaciju
 
-Dok PostgreSQL radi, ovom naredbom pokreni korisničko sučelje i API zajedno. Istu naredbu koristi pri svakom sljedećem pokretanju.
+Dok PostgreSQL radi, iz korijena projekta jednom naredbom pokreni API, web i Expo za mobilnu aplikaciju.
 
 ```powershell
-npm.cmd run dev
+pnpm dev:all
 ```
 
-Otvori [lokalni planer](https://localhost:5173/) i klikni **Registriraj se** za izradu računa.
+Otvori [lokalni planer](https://localhost:5173/) i klikni **Registriraj se** za izradu računa. Za pristup s mobitela slijedi [upute za mobilnu aplikaciju](#pokreni-mobilnu-aplikaciju). Sve tri usluge zaustavi s `Ctrl+C`.
+
+Za rad samo s webom i API-jem pokreni `pnpm dev`.
 
 <details>
 <summary>Dodatne mogućnosti pokretanja</summary>
 
-**PostgreSQL preko Dockera.** U `.env` upiši Compose adresu iz [`.env.example`](.env.example) koja koristi port `54328`. Prije migracija pokreni `npm.cmd run db:up`.
+**PostgreSQL preko Dockera.** U `.env` upiši Compose adresu iz [`.env.example`](.env.example) koja koristi port `54328`. Prije migracija pokreni `pnpm run db:up`.
 
-**Demo prijava.** Nakon migracija pokreni `npm.cmd run db:seed:admin`. Korisničko ime i lozinka su `admin`. Naredba je namijenjena lokalnom razvoju i čuva postojeći račun s tim imenom.
+**Demo prijava.** Nakon migracija pokreni `pnpm run db:seed:admin`. Korisničko ime i lozinka su `admin`. Naredba je namijenjena lokalnom razvoju i čuva postojeći račun s tim imenom.
 
 **Odvojeno pokretanje.** Pokreni svaku naredbu u zasebnom terminalu.
 
 ```powershell
 # Terminal 1 - API
-npm.cmd run dev -w @up-rent/api
+pnpm --filter @up-rent/api dev
 
 # Terminal 2 - korisničko sučelje
-npm.cmd run dev -w @up-rent/web
+pnpm --filter @up-rent/web dev
 ```
 
 [Provjera rada API-ja](http://localhost:3001/api/health) dostupna je na zadanom portu `3001`.
@@ -92,9 +98,68 @@ Pri postavljanju na poslužitelj posluži `index.html` za rute sučelja poput `/
 
 </details>
 
+### Pokreni mobilnu aplikaciju
+
+1. Pokreni PostgreSQL prema gornjim uputama.
+2. Za Expo Go na mobitelu spoji računalo i mobitel na istu pouzdanu lokalnu mrežu. U korijenski `.env` upiši `MOBILE_DEV_HTTP_HOST=192.168.1.100`, a u `apps/mobile/.env` upiši `EXPO_PUBLIC_API_URL=http://192.168.1.100:3001/api`. Na oba mjesta zamijeni primjer IP adresom računala (na Windowsu je prikazuje `ipconfig`). Nakon promjene ponovno pokreni razvojni poslužitelj. HTTP šalje podatke za prijavu bez šifriranja. Za produkciju postavi HTTPS adresu API-ja.
+3. Ako si već pokrenuo `pnpm dev:all`, Expo je spreman. Ako API pokrećeš zasebno, pokreni još `pnpm dev:mobile`. Otvori aplikaciju u Expo Go koji podržava SDK 58 ili u razvojnoj verziji aplikacije za Android ili iOS.
+
+Nakon izmjena u zajedničkim paketima možeš provjeriti sastavlja li Metro aplikaciju za obje platforme naredbom `pnpm --filter @up-rent/mobile exec expo export --platform ios --platform android` iz korijena projekta.
+
+Mobilna i web aplikacija dijele katalog, optimizator i spremljene planove. Mobilna aplikacija koristi rute `/api/mobile` i pristupne tokene te čuva token za obnovu u Expo SecureStoreu. Web koristi sesijske kolačiće preko `/api`. Mobilni PDF možeš podijeliti iz rezultata i povijesti.
+
+Na mobitelu otvori **Pregled** za Google kartu lokacija i kapacitete vozila. Za cestovni plan otvori **Planer ruta**, odaberi **Google · pokreni izračun uz potrošnju kvote**, označi naloge i kamione te odaberi vrijeme polaska. Gumb na dnu pokreće izračun. U rezultatu možeš uključiti ili sakriti trasu pojedinog kamiona i dodirnuti lokaciju za pregled vremena i radnji. Opcija **Google · provjeri model** služi za provjeru ulaznih podataka prije izračuna.
+
+Na prijavljenim mobilnim ekranima dodirni ikonu računa u gornjem desnom kutu za jezik, tamni način i odjavu. Pri brisanju zapisa ili spremljenog plana mobilna aplikacija prikazuje potvrdu i obavijest o ishodu. Ako brisanje nije moguće, u obavijesti se prikazuje razlog.
+
+### Vozila i vozači
+
+U web pregledu logistike svako vozilo ima svoju karticu s nosivošću, visinom, ograničenjem broja strojeva i dodijeljenim vozačima. Na širem zaslonu kartice se prikazuju jedna uz drugu.
+
+Kartice **Nalozi**, **Strojevi**, **Lokacije** i **Vozači** prikazuju do 10 zapisa po stranici. Za vozila A, B i C web i mobilni katalog sadrže ilustrativne fotografije s Wikimedia Commonsa, uz autora, izvor i licencu. Male fotografije prikazuju se i uz naziv vozila u rezultatima. Na lokalnom webu pokrenutom u razvojnom načinu možeš preko **Dodaj sliku** učitati vlastitu JPEG, PNG ili WebP fotografiju do 5 MB. Datoteka se sprema u lokalni PostgreSQL i prikazuje u mobilnoj aplikaciji kad je ona spojena na lokalni razvojni API. Uklanjanjem vlastite slike za vozila A, B i C vraća se ogledna fotografija.
+
+U pregledu otvori **Vozači** za dodavanje, uređivanje i brisanje vozača. Za svakoga unesi dnevnu dostupnost u polja **Dostupan od** i **Dostupan do**. U obrascu vozila možeš odabrati više vozača, a isti vozač može biti na popisu više vozila. Brisanje vozača uklanja njegove dodjele.
+
+Kad barem jedno odabrano vozilo ima dodijeljene vozače, planer prije Googleova izračuna pokušava pokriti što više vozila različitim dostupnim vozačima. U jednom planu vozač može voziti jednu rutu. U rezultatu se prikazuju odabrani vozač i zamjene čija dostupnost pokriva cijelu rutu. Ako nijedan dodijeljeni vozač nije dostupan, planer prijavljuje razlog prije slanja Googleu. U planu bez dodjela prikazuje oznaku **Bez vozača**.
+
+Vozilo ima polja za dimenzije vozila i platforme, ukupnu masu s teretom, opremu, raspoloživost, pravilo pauze i troškove. Duljina iznad 100 m odbija se kao nevaljan unos. Početni podaci uključuju tri demo vozača s primjerima vremena vožnje.
+
+Googleov način rada koristi raspoloživost vozila i dostupnost dodijeljenog vozača u vremenskoj zoni Europe/Zagreb. Limit vožnje po vozilu iznosi najviše devet sati, a u kraćem raspoloživom terminu ograničen je njegovim trajanjem. Razmak između pauza obuhvaća ukupno vrijeme rada, uključujući vožnju, utovar i istovar. Troškovi po kilometru i satu utječu na izbor rasporeda među dostupnim vozilima. Na stroju možeš navesti transportne dimenzije i potrebnu opremu. Backend na temelju tih podataka ograničava nalog na vozila s prikladnom platformom i opremom.
+
+Visina i ukupna masa vozila čuvaju se u katalogu. Googleovo usmjeravanje za velika vozila prema cestovnim ograničenjima dostupno je samo na području 48 susjednih saveznih država SAD-a. Za optimizacije u Hrvatskoj Google koristi standardnu cestovnu mrežu. [Googleovo usmjeravanje za velika vozila](https://developers.google.com/maps/tt/route-optimization/experimental/truck-routing/make-request)
+
+### Google karte i cestovna optimizacija
+
+Otvori **Analitika** na webu ili mobitelu za mjesečni pregled Google izračuna, rezervirane naloge i procjenu troška po zahtjevu. Spremljeni planovi povezani su sa svojim zahtjevom, a izračuni koji nisu spremljeni također ostaju evidentirani. Za razdoblje prije uvođenja analitike prikazuje se samo ranije zabilježena ukupna kvota.
+
+Na dnu Analitike nalazi se okvirna mjesečna procjena za 10 vozila prema trenutačnom broju naloga. Pretpostavlja jedan zajednički izračun dnevno kroz 22 radna dana i dostupnu besplatnu kvotu za Google Fleet Routing.
+
+Lokalni limit aplikacije iznosi 900 naloga mjesečno. Aplikacija blokira zahtjev koji prelazi taj limit prije slanja Googleu. Prema javnom cjeniku početna cijena iznad Googleove besplatne kvote iznosi 0,01 USD po nalogu za jedno vozilo i 0,03 USD za dva ili više vozila. Procjena koristi naloge poslane iz ove aplikacije i izuzima izričito ignorirane naloge. Ostali projekti, prikazi karata, porezi i popusti vidljivi su na stvarnom računu u Google Cloud Billingu. [Googleov cjenik po SKU-u](https://developers.google.com/maps/billing-and-pricing/pricing#routes-prices-lists)
+
+U rezultatu optimizacije ili spremljenom planu možeš uz svaki kamion otvoriti njegovu rutu u Google Mapsu ako sva stajanja imaju GPS koordinate. Poveznice prenose redoslijed stajanja i povratak u bazu. Dulje se rute prikazuju u numeriranim dijelovima. Ako na mobitelu nemaš instaliran Google Maps, upotrijebi **Dijelovi za mobilni preglednik** kad je ta opcija prikazana. Google Maps izračunava cestovnu trasu između tih stajanja pri otvaranju. [Otvaranje ruta u Google Mapsu](https://developers.google.com/maps/documentation/urls/get-started#directions-action)
+
+Na dnu pregleda novog Google izračuna otvori **Odgovor Google API-ja (JSON)** za cijelo tijelo odgovora, uključujući rute i nedodijeljene naloge koje je Google vratio. Odjeljak je dostupan na webu i mobitelu dok je pregled aktivan. Spremanjem plana u povijest pohranjuju se podaci plana.
+
+Googleov izračun koristi prometnu prognozu za odabrani termin (`considerRoadTraffic`). Na vrhu rezultata web i mobilna aplikacija prikazuju procijenjeno vrijeme vožnje, upozorenje za kamione čiji je raspored ugrožen prometom i broj dionica bez prometnih podataka. Prognoza se sprema zajedno s optimizacijom. Pri otvaranju povijesti prikazuje se procjena iz trenutka izračuna. [Podaci o prometu po ruti i dionici](https://developers.google.com/maps/documentation/route-optimization/reference/rest/v1/ShipmentRoute)
+
+Na početnom pregledu **Raspored lokacija** prikazuje Google kartu s GPS oznakama. Žuta oznaka predstavlja bazu. Odaberi lokaciju za zračnu udaljenost do baze i ostalih lokacija. Za dodavanje otvori **Pregled → Lokacije → Nova lokacija**, unesi oznaku i naziv te klikni mjesto na karti ili upiši geografsku širinu i dužinu. **Spremi** upisuje lokaciju u PostgreSQL. Lokaciju možeš odmah koristiti za preuzimanje ili isporuku.
+
+Kada u planeru odabereš Google, backend šalje GPS koordinate odabranih naloga i baze izravno Googleovu optimizatoru. Google dodjeljuje naloge, bira slijed stajanja i vraća udaljenosti, vremena vožnje te cestovne trase. Svako aktivno vozilo kreće iz baze i završava u bazi. Model uzima u obzir nosivost, broj strojeva, 20 minuta za svaku radnju i najviše devet sati vožnje. Pri jednakom broju izvršenih naloga prednost ima raspored s više aktivnih kamiona, čak i kada je ukupna ruta dulja. Kamion može ostati u bazi, primjerice ako je naloga manje nego kamiona ili ako svi strojevi premašuju njegovu nosivost.
+
+1. U Google Cloud projektu poveži naplatu i uključi **Route Optimization API**. Identitetu backenda dodijeli ulogu **Route Optimization Editor** i dozvolu za korištenje usluga projekta (`serviceusage.services.use`). Za razvoj s Google Cloud CLI-jem pokreni `gcloud auth application-default login`. U produkciji koristi servisni identitet poslužitelja. [Postavljanje projekta i pristupa](https://developers.google.com/maps/documentation/route-optimization/cloud-setup)
+2. U korijenski `.env` dodaj `GOOGLE_ROUTE_PROJECT_ID=ID_PROJEKTA`, pokreni `pnpm db:migrate` i ponovno pokreni `pnpm dev:all`. Za prikaz karte na webu i mobitelu uključi i **Maps JavaScript API** i **Routes API**. Dodaj preglednički ključ kao `GOOGLE_MAPS_BROWSER_KEY` u isti `.env`. Ograniči ga na ta dva API-ja i dopuštene web-adrese (web origin te adresu API-ja koju otvara mobilni WebView). Kod promjene LAN adrese ažuriraj dopuštenu adresu. Vjerodajnice za sam izračun ostaju na backendu.
+3. Odaberi **Google · provjeri model besplatno**. Server šalje `VALIDATE_ONLY`, a planer prikazuje ishod provjere.
+4. Za stvarni izračun dodatno postavi `GOOGLE_ROUTE_ENABLE_SOLVE=true`, ponovno pokreni API i odaberi **Google · pokreni izračun uz potrošnju kvote**. Dobiveni rezultat možeš pregledati i ručno spremiti.
+
+U pregledu rezultata karta prikazuje trasu iz upravo izvršenog izračuna. Prilikom otvaranja spremljenog plana karta traži aktualnu cestovnu geometriju za spremljeni redoslijed stajanja. Izvorna kilometraža i vremena ostaju iz spremljenog izračuna. Učitavanje dinamičke karte i dohvat geometrije Google obračunava zasebno od optimizacije. [Naplata Google karata](https://developers.google.com/maps/billing-and-pricing/pricing)
+
+Na Google karti rezultata svaki aktivni kamion ima svoju boju. Istu boju vidiš u legendi i uz naziv kamiona u rezultatima. Kad više kamiona dijeli cestu, klikni ili dodirni kamion u legendi da sakriješ ili ponovno prikažeš njegovu trasu. Promjena vidljivosti ne pokreće Googleov izračun.
+
+Web i mobitel dijele mjesečni limit od **900 poslanih naloga** u PostgreSQL-u. Backend prije svakog stvarnog zahtjeva rezervira cijelu količinu i odbija zahtjev koji bi prekoračio limit. Svako ponovno pokretanje troši novu rezervaciju. Ako nakon slanja dođe do prekida veze, rezervacija ostaje jer ishod naplate može biti nepoznat. Provjera modela, spremanje i pregled povijesti ne troše rezervacije. Limit obuhvaća pozive ove instalacije, a Google naplatu obračunava na razini računa. [Googleova pravila obračuna](https://developers.google.com/maps/documentation/route-optimization/usage-and-billing)
+
 ## Početni podaci
 
-Naredba `db:seed` učitava **3 kamiona**, **11 strojeva**, **11 lokacija** uključujući bazu `L0` i **13 transportnih naloga**. Stroj iz naloga `N15` teži više od nosivosti svakog kamiona. Samostalna vožnja za nalog `N16` do lokacije `L10` s povratkom u bazu prelazi devet sati. Katalog zadržava stariji nalog `N11` s preuzimanjem i isporukom na istoj lokaciji. Pri unosu novog naloga ili izmjeni postojećeg lokacije preuzimanja i isporuke moraju se razlikovati.
+Naredba `db:seed` učitava **3 kamiona**, **11 strojeva**, **15 lokacija** uključujući bazu `L0` i **13 transportnih naloga**. Stroj iz naloga `N15` teži više od nosivosti svakog kamiona. U lokalnom modelu samostalna vožnja za nalog `N16` do lokacije `L10` s povratkom u bazu prelazi devet sati. Katalog zadržava stariji nalog `N11` s preuzimanjem i isporukom na istoj lokaciji. Pri unosu novog naloga ili izmjeni postojećeg lokacije preuzimanja i isporuke moraju se razlikovati.
 
 U novoj bazi s početnim podacima odabir svih naloga i kamiona uz zadane postavke pretrage daje djelomičan plan. Sva tri kamiona zajedno izvršavaju **11 od 13 naloga** na ukupno **218,1 km**, a `N15` i `N16` ostaju nedodijeljeni.
 
@@ -102,15 +167,17 @@ Ponovno učitavanje vraća početne zapise prema njihovim oznakama, uključujuć
 
 ## Struktura projekta
 
-Ovo je **monorepo** s npm radnim prostorima (`workspaces`). Sučelje i API imaju zasebne pakete pod `apps/`, a zajednički tipovi, optimizator i pristup bazi nalaze se pod `packages/`. Zajednički repozitorij i lockfile omogućuju instalaciju iz korijena i usklađene izmjene, primjerice kad isti tip naloga koriste i sučelje i API.
+Ovo je **monorepo** s pnpm radnim prostorima u `pnpm-workspace.yaml`. Web, mobilna aplikacija i API imaju zasebne pakete pod `apps/`. Paketi pod `packages/` povezuju se putem `workspace:*`. Web i mobilna aplikacija dijele API klijent, tipove, prijevode i oblikovanje rezultata.
 
-| Mapa                 | Namjena                                                                                  |
-| -------------------- | ---------------------------------------------------------------------------------------- |
-| `apps/web`           | React, TypeScript, Vite, Ant Design, Tailwind CSS, TanStack Query, i18next i izvoz u PDF |
-| `apps/api`           | Node.js i Express REST API, provjera podataka pomoću Zoda, autentikacija i planiranje    |
-| `packages/shared`    | Zajednički tipovi i sheme, zadana pravila i izvorni probni podaci s dva kamiona          |
-| `packages/optimizer` | Pretraga u TypeScriptu, simulacija ruta i neovisna provjera rješenja                     |
-| `packages/database`  | Pristup PostgreSQL-u putem Prisme, verzionirane migracije i svi demo podaci              |
+| Mapa                  | Namjena                                                                                  |
+| --------------------- | ---------------------------------------------------------------------------------------- |
+| `apps/web`            | React, TypeScript, Vite, Ant Design, Tailwind CSS, TanStack Query, i18next i izvoz u PDF |
+| `apps/mobile`         | Expo SDK 58, React Native i Expo Router za Android i iOS                                 |
+| `packages/api-client` | Zajednički HTTP klijent i upiti za katalog, optimizacije i povijest                      |
+| `apps/api`            | Node.js i Express REST API, provjera podataka pomoću Zoda, autentikacija i planiranje    |
+| `packages/shared`     | Zajednički tipovi i sheme, zadana pravila i izvorni probni podaci s dva kamiona          |
+| `packages/optimizer`  | Pretraga u TypeScriptu, simulacija ruta i neovisna provjera rješenja                     |
+| `packages/database`   | Pristup PostgreSQL-u putem Prisme, verzionirane migracije i svi demo podaci              |
 
 Rute React Routera definirane su u `apps/web/src/routes/`, a komponente sučelja podijeljene su po funkcionalnosti u `components/`. Prijava i registracija imaju zasebne komponente. Mrežni zahtjevi su u `api/`, React hookovi u `hooks/`, pomoćne funkcije u `utils/`, postavke pružatelja konteksta u `providers/`, a prijevodi u `locales/`.
 
@@ -132,7 +199,7 @@ Svaka dionica zaokružuje se na 0,1 km prije zbrajanja. Model koristi prosječnu
 
 ## REST API
 
-`GET /api/health` je javno dostupan. Rute za autentikaciju i planiranje zahtijevaju HTTPS. Za zahtjeve koji mijenjaju podatke zaglavlje `Origin` mora odgovarati dopuštenom ishodištu, a za planiranje je potrebna prijava.
+`GET /api/health` je javno dostupan. Web i produkcijski mobilni API zahtijevaju HTTPS. Lokalni razvojni poslužitelj dopušta HTTP za `/api/mobile` na adresi postavljenoj kroz `MOBILE_DEV_HTTP_HOST` za uređaje s privatnom IPv4 adresom. Za web zahtjeve koji mijenjaju podatke zaglavlje `Origin` mora odgovarati dopuštenom ishodištu, a za planiranje je potrebna prijava.
 
 | Metoda | Putanja              | Namjena                                                                   |
 | ------ | -------------------- | ------------------------------------------------------------------------- |
@@ -167,8 +234,8 @@ Rute `/api/orders`, `/api/machines`, `/api/locations` i `/api/vehicles` prihvać
 
 - Pri upisu naloga šalju se `machineCode`, `pickupLocationCode` i `deliveryLocationCode`.
 - Pri upisu stroja šalju se `code` i `weightKg`.
-- Pri upisu lokacije šalju se `code`, `name`, `xKm`, `yKm` i `isBase`.
-- Pri upisu vozila šalju se `code`, `name`, `maxPayloadKg` i `maxMachineCount`.
+- Pri upisu GPS lokacije šalju se `code`, `name`, `latitude`, `longitude` i `isBase`. Lokalni planer i dalje prihvaća par `xKm` i `yKm`.
+- Pri upisu vozila šalju se `code`, `name`, `maxPayloadKg`, `maxMachineCount` i neobavezna pozitivna visina `heightM` u metrima. U obrascu **Novo vozilo** ili **Uredi** možeš unijeti izmjerenu visinu. Demo visine za A, B i C iznose 3,20 m, 3,85 m i 3,50 m. Visina služi za evidenciju, a provjera prolaznosti ispod mostova i kroz tunele ostaje izvan modela.
 
 Označavanje nove lokacije kao baze zamjenjuje prethodnu bazu. Pokušaj brisanja aktivne baze ili stroja ili lokacije koje koristi nalog vraća HTTP 409. Uspješno brisanje vraća `{ "data": null }`. Spremljeni planovi zadržavaju snimku kataloga nakon izmjena i brisanja. Za pokretanje optimizacije potrebno je barem jedno vozilo.
 
@@ -196,33 +263,33 @@ Invoke-RestMethod "$origin/api/optimization-runs/$($plan.data.id)" -WebSession $
 
 ### Pokretanje testova
 
-Naredbe pokreni iz korijena projekta nakon instalacije paketa. Za testove PostgreSQL može biti ugašen. Na macOS-u i Linuxu koristi `npm` umjesto `npm.cmd`.
+Naredbe pokreni iz korijena projekta nakon instalacije paketa. Za testove PostgreSQL može biti ugašen.
 
 ```powershell
 # Svi testovi
-npm.cmd test
+pnpm test
 
 # Naziv, rezultat i trajanje svakog testa
-npm.cmd test -- --reporter=verbose
+pnpm test --reporter=verbose
 
 # Samo testovi poslovnih ograničenja ruta
-npm.cmd test -- --reporter=verbose -t "route constraints"
+pnpm test --reporter=verbose -t "route constraints"
 ```
 
 ### Ostale provjere
 
 ```bash
-npm run format:check
-npm run lint
-npm run typecheck
-npm run build
+pnpm run format:check
+pnpm run lint
+pnpm run typecheck
+pnpm run build
 ```
 
-Naredba `npm run format` oblikuje kod pomoću Prettiera. Vitest pokreće testove izračuna ruta i neovisne provjere plana te testove API-ja koji koriste Supertest i probni repozitorij. Testovi provjeravaju ograničenja mase i broja strojeva, preuzimanje prije isporuke, prijevoz istim kamionom, prazne rute, povratak u bazu, ograničenje vožnje, zaokruživanje po dionici, više radnji na stajanju, dodjelu teških strojeva, obuhvat naloga, ponovljivost pretrage, lokalno poboljšanje plana, nevažeće reference i rad sa spremljenim planovima.
+Naredba `pnpm run format` oblikuje kod pomoću Prettiera. Vitest pokreće testove izračuna ruta i neovisne provjere plana te testove API-ja koji koriste Supertest i probni repozitorij. Testovi provjeravaju ograničenja mase i broja strojeva, preuzimanje prije isporuke, prijevoz istim kamionom, prazne rute, povratak u bazu, ograničenje vožnje, zaokruživanje po dionici, više radnji na stajanju, dodjelu teških strojeva, obuhvat naloga, ponovljivost pretrage, lokalno poboljšanje plana, nevažeće reference i rad sa spremljenim planovima.
 
 Za demonstraciju otvori katalog na stranici **Pregled**, a zatim odaberi naloge i kamione na stranici **Planer ruta**. Postavi datum i vrijeme početka te pokreni optimizaciju. Odaberi lokaciju na karti za prikaz očekivanog završetka radnji i provjeri razloge za nedodijeljene naloge. Spremi plan s nazivom, otvori ga iz **Povijesti** i preuzmi PDF.
 
-Izgrađenu verziju API-ja pokreni naredbom `npm run start -w @up-rent/api`. Dok API radi, naredba `npm run preview -w @up-rent/web` lokalno poslužuje izgrađenu verziju sučelja.
+Izgrađenu verziju API-ja pokreni naredbom `pnpm --filter @up-rent/api start`. Dok API radi, naredba `pnpm --filter @up-rent/web preview` lokalno poslužuje izgrađenu verziju sučelja.
 
 ## Ograničenja i upotreba umjetne inteligencije
 

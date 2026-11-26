@@ -1,0 +1,12 @@
+packages:
+  - apps/*
+  - packages/*
+
+overrides:
+  "@prisma/config>effect": 3.22.5
+
+onlyBuiltDependencies:
+  - "@prisma/client"
+  - "@prisma/engines"
+  - esbuild
+  - prisma

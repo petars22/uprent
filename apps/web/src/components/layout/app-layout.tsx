@@ -16,11 +16,15 @@ export function AppLayout({ user }: { user: AuthUser }) {
   const navigate = useNavigate();
   const plannerMatch = useMatch(`${paths.planner}/*`);
   const historyMatch = useMatch(paths.history);
+  const analyticsMatch = useMatch(paths.analytics);
+  const wide = Boolean(useMatch(paths.overview));
   const selected = plannerMatch
     ? navigation[1]
     : historyMatch
       ? navigation[2]
-      : navigation[0];
+      : analyticsMatch
+        ? navigation[3]
+        : navigation[0];
   const title = plannerMatch?.params["*"] ? t("results") : t(selected.titleKey);
   const client = useQueryClient();
   const logout = useMutation({
@@ -46,6 +50,7 @@ export function AppLayout({ user }: { user: AuthUser }) {
       <div className="min-w-0 flex-1">
         <AppHeader
           title={title}
+          wide={wide}
           username={user.username}
           signingOut={logout.isPending}
           onSignOut={() => logout.mutate()}
@@ -53,7 +58,7 @@ export function AppLayout({ user }: { user: AuthUser }) {
         <main
           id="sadrzaj"
           tabIndex={-1}
-          className="mx-auto max-w-[1500px] space-y-6 px-4 py-6 outline-none sm:px-7 sm:py-8 lg:px-9"
+          className={`mx-auto space-y-6 px-4 py-6 outline-none sm:px-7 sm:py-8 lg:px-9 ${wide ? "max-w-[1800px]" : "max-w-[1500px]"}`}
         >
           {logout.error && (
             <ErrorNotice error={logout.error} retry={() => logout.mutate()} />

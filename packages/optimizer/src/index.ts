@@ -15,6 +15,8 @@ import type { PlanningInput } from "@up-rent/shared";
 export { distanceTenths } from "./distance.js";
 export { InvalidPlanningInput } from "./input.js";
 export { validateSolution } from "./validator.js";
+export { createContext, type SearchContext } from "./input.js";
+export { describeRoute, simulateRoute } from "./simulation.js";
 
 interface Plan {
   routes: SearchRoute[];

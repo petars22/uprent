@@ -8,6 +8,7 @@ import { paths } from "@/routes/paths";
 import { date, scheduleStart, scheduleTimeZone } from "@/utils/format";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import type { SavedRun } from "@up-rent/shared";
+import { GOOGLE_ALGORITHM } from "@up-rent/shared";
 import { App, Button, Space, Tag } from "antd";
 import {
   AlertTriangle,
@@ -60,6 +61,7 @@ export function ResultHeader({
   const vehicleCodes = run.input.vehicles.map(({ code }) => code);
   const startAt = run.plannedStartAt ?? null;
   const busy = save.isPending || rerun.isPending;
+  const google = run.algorithm === GOOGLE_ALGORITHM;
   const complete = run.status === "COMPLETE";
   return (
     <>
@@ -84,6 +86,7 @@ export function ResultHeader({
           <p className="mt-2 text-muted-foreground">
             {preview ? t("unsavedPreview") : t("savedPlan")} ·{" "}
             <time dateTime={run.createdAt}>{date(run.createdAt)}</time>
+            {google && " · " + GOOGLE_ALGORITHM}
           </p>
           {startAt && (
             <p className="mt-1 text-muted-foreground">
@@ -109,13 +112,14 @@ export function ResultHeader({
             onClick={() =>
               rerun.mutate({
                 ...run.settings,
+                provider: google ? "google" : "local",
                 orderCodes,
                 vehicleCodes,
                 plannedStartAt: startAt ?? undefined,
               })
             }
           >
-            {t("rerun")}
+            {t(google ? "googleSolve" : "rerun")}
           </Button>
           <ExportOptimizationPdfButton run={run} preview={preview} />
           {preview && (

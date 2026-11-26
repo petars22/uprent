@@ -1,0 +1,264 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="referrer" content="origin" />
+    <style>
+      html,
+      body,
+      #map {
+        margin: 0;
+        height: 100%;
+        font: 14px system-ui;
+      }
+      #status,
+      #legend {
+        position: absolute;
+        background: white;
+        color: #222;
+        border-radius: 6px;
+        padding: 6px;
+        left: 8px;
+        max-width: 85%;
+      }
+      #status {
+        top: 4px;
+      }
+      #legend {
+        bottom: 26px;
+        display: flex;
+        gap: 10px;
+        flex-wrap: wrap;
+        max-height: 35%;
+        overflow-y: auto;
+      }
+      #legend button {
+        border: 1px solid #ccc;
+        border-left: 6px solid var(--route-color);
+        background: white;
+        color: #222;
+        font: inherit;
+        border-radius: 4px;
+        padding: 5px 8px;
+        cursor: pointer;
+      }
+      #legend button[aria-pressed="false"] {
+        color: #666;
+        text-decoration: line-through;
+      }
+      #legend:empty,
+      #status:empty {
+        display: none;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="map"></div>
+    <div id="status" role="status"></div>
+    <div id="legend"></div>
+    <script>
+      const hr = "__LANG__" === "hr";
+      const statusBox = document.getElementById("status"),
+        legend = document.getElementById("legend");
+      let model,
+        map,
+        items = [],
+        revision = 0,
+        fitted = false,
+        popup;
+      function report() {
+        statusBox.textContent = hr
+          ? "Učitavanje Google karte ili cestovne trase nije uspjelo."
+          : "Google map or road route could not be loaded.";
+      }
+      window.gm_authFailure = report;
+      function notify(event) {
+        if (window.ReactNativeWebView)
+          window.ReactNativeWebView.postMessage(JSON.stringify(event));
+        else if (window.parent !== window)
+          window.parent.postMessage({ source: "uprent-map", event }, "*");
+      }
+      window.showPlan = function (data) {
+        if (model && JSON.stringify(model) === JSON.stringify(data)) return;
+        model = data;
+        if (map) draw().catch(report);
+      };
+      window.addEventListener("message", (e) => {
+        if (e.source === window.parent && e.data?.source === "uprent-plan")
+          window.showPlan(e.data.model);
+      });
+      window.initMap = function () {
+        map = new google.maps.Map(document.getElementById("map"), {
+          center: { lat: 45.8, lng: 15.96 },
+          zoom: 10,
+          streetViewControl: false,
+          mapTypeControl: false,
+          gestureHandling: "greedy",
+        });
+        popup = new google.maps.InfoWindow({ disableAutoPan: true });
+        map.addListener("click", (event) => {
+          if (model?.mode === "pick" && event.latLng)
+            notify({ type: "pick", ...event.latLng.toJSON() });
+        });
+        if (model) draw().catch(report);
+        if (window.ReactNativeWebView) {
+          window.ReactNativeWebView.postMessage(
+            JSON.stringify({ type: "ready" }),
+          );
+        }
+      };
+      async function draw() {
+        const data = model,
+          version = ++revision;
+        items.forEach((item) => item.setMap(null));
+        items = [];
+        legend.replaceChildren();
+        statusBox.textContent = "";
+        const bounds = new google.maps.LatLngBounds(),
+          points = new Map(data.points.map((p) => [p.code, p]));
+        for (const p of data.points) {
+          const position = { lat: p.lat, lng: p.lng };
+          bounds.extend(position);
+          const marker = new google.maps.Marker({
+            map,
+            position,
+            title: p.name,
+            label: p.code || undefined,
+            ...(p.base
+              ? {
+                  icon: {
+                    path: google.maps.SymbolPath.CIRCLE,
+                    scale: 17,
+                    fillColor: "#ffdc26",
+                    fillOpacity: 1,
+                    strokeWeight: 2,
+                    strokeColor: "#403d26",
+                  },
+                }
+              : {}),
+          });
+          items.push(marker);
+          function showLocation() {
+            const body = document.createElement("div"),
+              title = document.createElement("strong");
+            title.textContent =
+              p.code +
+              " · " +
+              p.name +
+              (p.base ? (hr ? " · Baza" : " · Depot") : "");
+            body.append(title);
+            if (!data.routes.length) {
+              const list = document.createElement("div");
+              list.style.cssText =
+                "max-height:155px;overflow:auto;margin-top:6px";
+              const heading = document.createElement("div");
+              heading.textContent = hr
+                ? "Zračna udaljenost"
+                : "Straight-line distance";
+              list.append(heading);
+              for (const other of data.points
+                .filter((q) => q.code !== p.code)
+                .sort((a, b) => Number(!!b.base) - Number(!!a.base))) {
+                const row = document.createElement("div"),
+                  km =
+                    google.maps.geometry.spherical.computeDistanceBetween(
+                      { lat: p.lat, lng: p.lng },
+                      { lat: other.lat, lng: other.lng },
+                    ) / 1000;
+                row.textContent =
+                  other.code +
+                  (other.base ? (hr ? " · Baza" : " · Depot") : "") +
+                  " · " +
+                  km.toLocaleString(hr ? "hr" : "en", {
+                    minimumFractionDigits: 1,
+                    maximumFractionDigits: 1,
+                  }) +
+                  " km";
+                list.append(row);
+              }
+              body.append(list);
+            }
+            popup.setContent(body);
+            popup.open({ map, anchor: marker });
+          }
+          if (data.mode !== "pick") {
+            marker.addListener("click", () => {
+              showLocation();
+              notify({ type: "select", code: p.code });
+            });
+            if (!data.routes.length)
+              marker.addListener("mouseover", showLocation);
+          }
+        }
+        for (const [i, route] of data.routes.entries()) {
+          const segments = [];
+          const label = document.createElement("button");
+          label.type = "button";
+          label.style.setProperty("--route-color", route.color);
+          label.textContent = (hr ? "Kamion " : "Truck ") + route.code;
+          label.title = hr ? "Prikaži ili sakrij trasu" : "Show or hide route";
+          label.setAttribute("aria-pressed", "true");
+          label.addEventListener("click", () => {
+            const visible = label.getAttribute("aria-pressed") !== "true";
+            label.setAttribute("aria-pressed", String(visible));
+            segments.forEach((segment) => segment.setVisible(visible));
+          });
+          legend.append(label);
+          function addSegment(path) {
+            const segment = new google.maps.Polyline({
+              map,
+              path,
+              strokeColor: route.color,
+              // Wider lower strokes keep both colors visible on shared roads.
+              strokeWeight: 4 + 3 * Math.min(2, data.routes.length - 1 - i),
+              zIndex: i + 1,
+              visible: label.getAttribute("aria-pressed") === "true",
+            });
+            items.push(segment);
+            segments.push(segment);
+            for (const p of path) bounds.extend(p);
+          }
+          if (route.line)
+            addSegment(google.maps.geometry.encoding.decodePath(route.line));
+          else {
+            // Saved plans retain the stop sequence. Fetch fresh geometry only.
+            const { Route } = await google.maps.importLibrary("routes");
+            for (let start = 0; start < route.stops.length - 1; start += 26) {
+              const waypoints = route.stops
+                .slice(start, start + 27)
+                .map((code) => {
+                  const p = points.get(code);
+                  return { lat: p.lat, lng: p.lng };
+                });
+              const { routes } = await Route.computeRoutes({
+                origin: waypoints[0],
+                destination: waypoints.at(-1),
+                intermediates: waypoints
+                  .slice(1, -1)
+                  .map((location) => ({ location })),
+                travelMode: "DRIVING",
+                fields: ["path"],
+              });
+              if (version !== revision) return;
+              if (!routes[0]) throw Error("No road route");
+              addSegment(routes[0].path);
+            }
+          }
+        }
+        if (!bounds.isEmpty() && (data.mode === "plan" || !fitted)) {
+          if (bounds.getNorthEast().equals(bounds.getSouthWest())) {
+            map.setCenter(bounds.getCenter());
+            map.setZoom(15);
+          } else map.fitBounds(bounds, 36);
+          fitted = true;
+        }
+      }
+    </script>
+    <script
+      async
+      src="https://maps.googleapis.com/maps/api/js?key=__KEY__&amp;libraries=geometry&amp;callback=initMap&amp;language=__LANG__"
+      onerror="report()"
+    ></script>
+  </body>
+</html>

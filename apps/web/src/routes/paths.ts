@@ -11,6 +11,7 @@ export const paths = {
   overview: "/podaci",
   planner: plannerRoot,
   history: "/povijest",
+  analytics: "/analitika",
   signIn: "/prijava",
   register: "/registracija",
   run: (id: string) => `${plannerRoot}/${encodeURIComponent(id)}`,

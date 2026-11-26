@@ -10,8 +10,9 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@up-rent/api-client": "workspace:*",
     "@tanstack/react-query": "^5.108.2",
-    "@up-rent/shared": "0.1.0",
+    "@up-rent/shared": "workspace:*",
     "antd": "^6.7.1",
     "clsx": "^2.1.1",
     "dayjs": "^1.11.23",

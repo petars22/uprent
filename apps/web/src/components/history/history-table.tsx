@@ -1,7 +1,7 @@
 import { ExportOptimizationPdfButton } from "@/components/optimizations/export-optimization-pdf-button";
 import { RouteButton } from "@/components/route-button";
 import { paths } from "@/routes/paths";
-import { date, km } from "@/utils/format";
+import { date, km, scheduleStart } from "@/utils/format";
 import type { RunSummary } from "@up-rent/shared";
 import { Space, Table, Tag } from "antd";
 import { useTranslation } from "react-i18next";
@@ -30,6 +30,12 @@ export function HistoryTable({ runs }: { runs: RunSummary[] }) {
           title: t("calculationTime"),
           dataIndex: "createdAt",
           render: (iso: string) => <time dateTime={iso}>{date(iso)}</time>,
+        },
+        {
+          title: t("plannedStart"),
+          dataIndex: "plannedStartAt",
+          render: (iso: RunSummary["plannedStartAt"]) =>
+            iso ? <time dateTime={iso}>{scheduleStart(iso)}</time> : "—",
         },
         {
           title: t("status"),

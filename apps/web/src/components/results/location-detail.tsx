@@ -12,6 +12,7 @@ import { useTranslation } from "react-i18next";
 import { LocationVisit } from "./location-visit";
 
 export function LocationDetail({
+  geographic,
   location,
   base,
   routes,
@@ -20,6 +21,7 @@ export function LocationDetail({
   orders,
   startAt,
 }: {
+  geographic?: boolean;
   location: Location;
   base?: Location;
   routes: PlannedRoute[];
@@ -42,9 +44,11 @@ export function LocationDetail({
         · {locationName(location)}
       </h3>
       <p className="mt-1 text-muted-foreground">
-        X {km(location.xKm)} · Y {km(location.yKm)}
+        {geographic
+          ? `GPS ${location.latitude}, ${location.longitude}`
+          : `X ${km(location.xKm)} · Y ${km(location.yKm)}`}
       </p>
-      {base && (
+      {base && !geographic && (
         <p className="mt-1 text-muted-foreground">
           {t("depotDistance", { code: base.code })}{" "}
           <strong className="text-foreground">

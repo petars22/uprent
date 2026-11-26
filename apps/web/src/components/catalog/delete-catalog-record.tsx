@@ -16,6 +16,7 @@ export function DeleteCatalogRecord({
       machines: "deleteMachine",
       locations: "deleteLocation",
       vehicles: "deleteVehicle",
+      drivers: "deleteDriver",
     }[resource],
     { code },
   );

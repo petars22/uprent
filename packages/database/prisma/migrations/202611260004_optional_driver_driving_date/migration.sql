@@ -1,0 +1,1 @@
+ALTER TABLE "Driver" ALTER COLUMN "drivingDate" DROP NOT NULL;

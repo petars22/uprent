@@ -22,13 +22,15 @@ export function PlannerRoute() {
         </p>
       </section>
       {error && (
-        <ErrorNotice
-          error={error}
-          retry={() => {
-            void orders.refetch();
-            void vehicles.refetch();
-          }}
-        />
+        <div className="mb-5">
+          <ErrorNotice
+            error={error}
+            retry={() => {
+              void orders.refetch();
+              void vehicles.refetch();
+            }}
+          />
+        </div>
       )}
       {loading && !error && <Loading />}
       <OptimizationForm

@@ -15,13 +15,23 @@ export function LocationsTable({ locations }: { locations: Location[] }) {
       <Table
         aria-label={t("locations")}
         size="small"
-        pagination={false}
+        pagination={{
+          pageSize: 10,
+          hideOnSinglePage: true,
+          showSizeChanger: false,
+        }}
         scroll={{ x: "max-content" }}
         rowKey="code"
         dataSource={locations}
         locale={{ emptyText: t("noLocations") }}
         columns={[
           { title: t("code"), dataIndex: "code" },
+          {
+            title: "GPS",
+            key: "gps",
+            render: (_, l) =>
+              l.latitude != null ? `${l.latitude}, ${l.longitude}` : "—",
+          },
           {
             title: t("name"),
             key: "name",

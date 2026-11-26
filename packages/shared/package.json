@@ -6,7 +6,16 @@
   "exports": {
     ".": "./src/index.ts",
     "./demo": "./src/demo.ts",
-    "./passwords": "./src/passwords.ts"
+    "./passwords": "./src/passwords.ts",
+    "./locales/en.json": "./locales/en.json",
+    "./locales/hr.json": "./locales/hr.json",
+    "./format": "./src/format.ts",
+    "./road-map": "./src/road-map.ts",
+    "./google-directions": "./src/google-directions.ts",
+    "./private-ipv4": "./src/private-ipv4.ts",
+    "./vehicle-color": "./src/vehicle-color.ts",
+    "./vehicle-photos/*": "./assets/vehicle-photos/*",
+    "./stop-action-times": "./src/stop-action-times.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit"

@@ -19,8 +19,35 @@ enum ActionType {
 
 enum UnassignedReason {
   VEHICLE_CAPACITY
+  VEHICLE_REQUIREMENTS
   DRIVING_LIMIT
   NO_FEASIBLE_INSERTION
+}
+
+model GoogleOptimizationUsage {
+  month String @id
+  shipments Int
+}
+
+enum GoogleSolveOutcome {
+  PENDING
+  COMPLETED
+  REJECTED
+  UNKNOWN
+}
+
+model GoogleOptimizationRequest {
+  id             String             @id @default(uuid()) @db.Uuid
+  month          String
+  createdAt      DateTime           @default(now()) @db.Timestamptz(3)
+  shipmentCount  Int
+  vehicleCount   Int
+  estimatedUnits Int
+  outcome        GoogleSolveOutcome @default(PENDING)
+  runId          String?            @unique @db.Uuid
+  run            OptimizationRun?   @relation(fields: [runId], references: [id], onDelete: SetNull)
+
+  @@index([month, createdAt])
 }
 
 model User {
@@ -52,12 +79,49 @@ model Vehicle {
   name            String
   maxPayloadKg    Int
   maxMachineCount Int
+  heightM         Float?
+  widthM          Float?
+  lengthM         Float?
+  loadedWeightKg  Int?
+  platformLengthM Float?
+  platformWidthM  Float?
+  equipment       String[] @default([])
+  availableFrom   String?
+  availableUntil  String?
+  breakAfterDrivingMinutes Int?
+  breakMinutes    Int?
+  costPerKm       Float?
+  costPerHour     Float?
+  drivers         Driver[]
+  photo           VehiclePhoto?
+}
+
+model VehiclePhoto {
+  vehicleId String   @id @db.Uuid
+  vehicle   Vehicle  @relation(fields: [vehicleId], references: [id], onDelete: Cascade)
+  bytes     Bytes
+  mimeType  String
+  updatedAt DateTime @updatedAt
+}
+
+model Driver {
+  id             String @id @default(uuid()) @db.Uuid
+  code           String @unique
+  name           String
+  shiftStart     String
+  shiftEnd       String
+  drivingDate    String?
+  drivingMinutes Int
+  vehicles       Vehicle[]
 }
 
 model Machine {
   id       String           @id @default(uuid()) @db.Uuid
   code     String           @unique
   weightKg Int
+  transportLengthM Float?
+  transportWidthM Float?
+  requiredEquipment String[] @default([])
   orders   TransportOrder[]
 }
 
@@ -67,6 +131,8 @@ model Location {
   name         String
   xKm          Float
   yKm          Float
+  latitude     Float?
+  longitude    Float?
   isBase       Boolean          @default(false)
   pickupOrders TransportOrder[] @relation("PickupLocation")
   deliveries   TransportOrder[] @relation("DeliveryLocation")
@@ -88,6 +154,7 @@ model TransportOrder {
 }
 
 model OptimizationRun {
+  googleRequest GoogleOptimizationRequest?
   id                  String            @id @default(uuid()) @db.Uuid
   name                String?           @db.VarChar(120)
   plannedStartAt      DateTime?         @db.Timestamptz(3)

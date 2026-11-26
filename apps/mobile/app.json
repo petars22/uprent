@@ -1,0 +1,32 @@
+{
+  "expo": {
+    "name": "UP RENT Planer",
+    "slug": "uprent-planner",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "scheme": "uprent-planner",
+    "userInterfaceStyle": "automatic",
+    "ios": {
+      "bundleIdentifier": "hr.uprent.planner",
+      "supportsTablet": true
+    },
+    "android": {
+      "package": "hr.uprent.planner"
+    },
+    "plugins": [
+      "expo-router",
+      [
+        "expo-splash-screen",
+        {
+          "backgroundColor": "#242420",
+          "image": "./assets/logo.png",
+          "imageWidth": 178
+        }
+      ],
+      "expo-secure-store"
+    ],
+    "experiments": {
+      "typedRoutes": true
+    }
+  }
+}

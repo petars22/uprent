@@ -8,7 +8,12 @@ import {
   type OrderDetails,
   type Vehicle,
 } from "@up-rent/shared";
-import { Button, Card, Form } from "antd";
+import { App, Button, Card, Form, Select } from "antd";
+import { validateGoogle } from "@/api/optimizations";
+import { useMutation, useQuery } from "@tanstack/react-query";
+import { locationsQuery } from "@/api/catalog";
+import { GoogleRoadMap } from "@/components/google-road-map";
+import { roadMapData } from "@up-rent/shared/road-map";
 import type { Dayjs } from "dayjs";
 import { Route } from "lucide-react";
 import { useState } from "react";
@@ -34,17 +39,32 @@ export function OptimizationForm({
     null,
   );
   const mutation = useOptimizationPreview();
+  const [mode, setMode] = useState("local");
+  const locations = useQuery({ ...locationsQuery, enabled: mode !== "local" });
+  const { message } = App.useApp();
+  const validation = useMutation({
+    mutationFn: validateGoogle,
+    onSuccess: () => {
+      void message.success(t("googleValid"));
+    },
+  });
   const orderCodes = selectedCodes(orders ?? [], orderSelection);
   const vehicleCodes = selectedCodes(vehicles ?? [], vehicleSelection);
   const canRun =
     !blocked &&
     orderCodes.length > 0 &&
     vehicleCodes.length > 0 &&
-    !mutation.isPending;
+    !mutation.isPending &&
+    !validation.isPending;
 
   return (
     <>
-      {mutation.error && <ErrorNotice error={mutation.error} />}
+      {(mutation.error || validation.error) && (
+        <div className="mb-5 grid gap-3">
+          {mutation.error && <ErrorNotice error={mutation.error} />}
+          {validation.error && <ErrorNotice error={validation.error} />}
+        </div>
+      )}
       <div className="grid items-start gap-5 xl:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)]">
         <Card title={<h2>{t("newOptimization")}</h2>}>
           <p className="mb-4 text-muted-foreground">
@@ -70,7 +90,12 @@ export function OptimizationForm({
                   ? combinePlannedStart(plannedDate, plannedTime)
                   : undefined;
               if (customStart && !plannedStartAt) return;
+              if (mode === "validate") {
+                validation.mutate({ orderCodes, vehicleCodes, plannedStartAt });
+                return;
+              }
               mutation.mutate({
+                provider: mode === "google" ? "google" : "local",
                 maxIterations,
                 orderCodes,
                 vehicleCodes,
@@ -109,7 +134,33 @@ export function OptimizationForm({
               onCustomStartChange={setCustomStart}
               disabled={mutation.isPending}
             />
-            <SearchSettings />
+            <Form.Item label={t("solver")}>
+              <Select
+                aria-label={t("solver")}
+                value={mode}
+                disabled={mutation.isPending || validation.isPending}
+                onChange={setMode}
+                options={[
+                  { value: "local", label: t("localSolver") },
+                  { value: "validate", label: t("googleValidate") },
+                  { value: "google", label: t("googleSolve") },
+                ]}
+              />
+            </Form.Item>
+            {mode === "local" ? (
+              <SearchSettings />
+            ) : (
+              <>
+                <p>{t("googleModelHint")}</p>
+                <GoogleRoadMap
+                  data={roadMapData(
+                    locations.data ?? [],
+                    [],
+                    (orders ?? []).filter((o) => orderCodes.includes(o.code)),
+                  )}
+                />
+              </>
+            )}
             <Button
               type="primary"
               htmlType="submit"
@@ -118,7 +169,13 @@ export function OptimizationForm({
               loading={mutation.isPending}
               icon={<Route size={17} aria-hidden />}
             >
-              {mutation.isPending ? t("optimizing") : t("runOptimization")}
+              {mode === "validate"
+                ? t("googleValidate")
+                : mode === "google"
+                  ? t("googleSolve")
+                  : mutation.isPending
+                    ? t("optimizing")
+                    : t("runOptimization")}
             </Button>
             {mutation.isPending && (
               <p role="status" className="text-sm text-muted-foreground">
@@ -127,7 +184,7 @@ export function OptimizationForm({
             )}
           </Form>
         </Card>
-        <PlanningRules />
+        <PlanningRules road={mode !== "local"} />
       </div>
     </>
   );

@@ -6,19 +6,23 @@ import { useTranslation } from "react-i18next";
 
 export function AppHeader({
   title,
+  wide,
   username,
   signingOut,
   onSignOut,
 }: {
   title: string;
+  wide: boolean;
   username: string;
   signingOut: boolean;
   onSignOut: () => void;
 }) {
   const { t } = useTranslation();
   return (
-    <header className="border-b bg-card px-4 sm:px-7 lg:px-9">
-      <div className="mx-auto flex min-h-14 max-w-[1430px] flex-wrap items-center justify-between gap-x-3 gap-y-1 py-2 text-sm text-muted-foreground">
+    <header className="sticky top-0 z-10 border-b bg-card px-4 sm:px-7 lg:px-9">
+      <div
+        className={`mx-auto flex min-h-14 flex-wrap items-center justify-between gap-x-3 gap-y-1 py-2 text-sm text-muted-foreground ${wide ? "max-w-[1728px]" : "max-w-[1430px]"}`}
+      >
         <div>
           {t("logistics")}{" "}
           <span aria-hidden className="px-2.5 text-slate-400">

@@ -8,6 +8,8 @@ export function unassignedOrderReason(
   t: TFunction,
 ) {
   switch (order.reasonCode) {
+    case "VEHICLE_REQUIREMENTS":
+      return t("vehicleRequirementsReason");
     case "VEHICLE_CAPACITY": {
       const transport = input.orders.find(
         ({ code }) => code === order.orderCode,

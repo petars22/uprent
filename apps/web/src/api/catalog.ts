@@ -1,64 +1,41 @@
 import { queryOptions } from "@tanstack/react-query";
-import type {
-  Location,
-  Machine,
-  NewOrder,
-  OrderDetails,
-  Vehicle,
-} from "@up-rent/shared";
-import { jsonPost, privateRequest } from "./http-client";
+import { createCatalogApi } from "@up-rent/api-client";
+import { privateRequest } from "./http-client";
+export type {
+  CatalogResource,
+  CatalogWrites,
+  CatalogRecords,
+} from "@up-rent/api-client";
 
-export const vehiclesQuery = queryOptions({
-  queryKey: ["vehicles"],
-  queryFn: ({ signal }) => privateRequest<Vehicle[]>("/vehicles", signal),
-});
-export const machinesQuery = queryOptions({
-  queryKey: ["machines"],
-  queryFn: ({ signal }) => privateRequest<Machine[]>("/machines", signal),
-});
-export const locationsQuery = queryOptions({
-  queryKey: ["locations"],
-  queryFn: ({ signal }) => privateRequest<Location[]>("/locations", signal),
-});
-export const ordersQuery = queryOptions({
-  queryKey: ["orders"],
-  queryFn: ({ signal }) => privateRequest<OrderDetails[]>("/orders", signal),
-});
-interface CatalogWrites {
-  vehicles: Vehicle;
-  orders: NewOrder;
-  machines: Machine;
-  locations: Location;
+export const {
+  driversQuery,
+  vehiclesQuery,
+  machinesQuery,
+  locationsQuery,
+  ordersQuery,
+  saveCatalogRecord,
+  deleteCatalogRecord,
+} = createCatalogApi(privateRequest, queryOptions);
+
+export function vehiclePhotoUrl(code: string) {
+  return `${(import.meta.env.VITE_API_BASE_URL || "/api").replace(/\/$/, "")}/vehicles/${encodeURIComponent(code)}/photo`;
 }
 
-interface CatalogRecords {
-  vehicles: Vehicle;
-  orders: OrderDetails;
-  machines: Machine;
-  locations: Location;
-}
-
-export type CatalogResource = keyof CatalogWrites;
-
-export function saveCatalogRecord<T extends CatalogResource>(
-  resource: T,
-  record: CatalogWrites[T],
-  code?: string,
-) {
-  const path =
-    code === undefined
-      ? `/${resource}`
-      : `/${resource}/${encodeURIComponent(code)}`;
-  return privateRequest<CatalogRecords[T]>(
-    path,
+export function saveVehiclePhoto(code: string, file: File) {
+  return privateRequest<null>(
+    `/vehicles/${encodeURIComponent(code)}/photo`,
     undefined,
-    jsonPost(record, code === undefined ? "POST" : "PUT"),
+    {
+      method: "PUT",
+      body: file,
+      headers: { "Content-Type": file.type },
+    },
   );
 }
 
-export function deleteCatalogRecord(resource: CatalogResource, code: string) {
+export function deleteVehiclePhoto(code: string) {
   return privateRequest<null>(
-    `/${resource}/${encodeURIComponent(code)}`,
+    `/vehicles/${encodeURIComponent(code)}/photo`,
     undefined,
     { method: "DELETE" },
   );

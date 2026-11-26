@@ -1,3 +1,5 @@
-package-lock.json
+pnpm-lock.yaml
+apps/mobile/.expo/
+apps/mobile/expo-env.d.ts
 packages/database/src/generated/
 packages/database/prisma/migrations/

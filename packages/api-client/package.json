@@ -1,0 +1,14 @@
+{
+  "name": "@up-rent/api-client",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": "./src/index.ts",
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@up-rent/shared": "workspace:*",
+    "@tanstack/react-query": "^5.108.2"
+  }
+}
